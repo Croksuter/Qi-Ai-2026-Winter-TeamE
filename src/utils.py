@@ -426,6 +426,7 @@ def export_to_parquet(
     output_dir: str,
     tables: list[str],
     compression: str = "zstd",
+    suffix: str = "",
 ) -> None:
     """
     지정된 테이블들을 Parquet 포맷으로 내보냅니다.
@@ -435,11 +436,15 @@ def export_to_parquet(
         output_dir: Parquet 파일 출력 디렉토리
         tables: 내보낼 테이블 이름 리스트
         compression: 압축 방식 (기본값: zstd)
+        suffix: 테이블 이름 뒤에 추가할 접미사
     """
     logger.info(f"=== Parquet 내보내기 시작 ===")
     logger.info(f"출력 디렉토리: {output_dir}")
     logger.info(f"대상 테이블: {tables}")
     logger.info(f"압축: {compression}")
+    logger.info(f"접미사: {suffix}")
+    if suffix != "":
+        suffix = f"_{suffix}"
 
     os.makedirs(output_dir, exist_ok=True)
 
@@ -453,7 +458,7 @@ def export_to_parquet(
             logger.warning(f"  {table}: 존재하지 않음, 건너뜀")
             continue
 
-        output_file = os.path.join(output_dir, f"{table}.parquet")
+        output_file = os.path.join(output_dir, f"{table}{suffix}.parquet")
 
         row_count = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
         cols_info = con.execute(f"DESCRIBE {table}").fetchall()

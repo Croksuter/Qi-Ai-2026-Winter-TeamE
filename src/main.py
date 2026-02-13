@@ -6979,6 +6979,20 @@ if __name__ == "__main__":
     #     ]
     # )
 
+    export_to_parquet(
+        db_path=DB_PATH,
+        output_dir=PARQUET_DIR,
+        tables=[
+            "raw_train_v1",
+            "raw_train_v2",
+            "raw_transactions_v1",
+            "raw_transactions_v2",
+            "raw_user_logs_v1",
+            "raw_user_logs_v2",
+            "raw_members_v3",
+        ],
+    )
+
     # 3. v1/v2 병합 테이블 생성
     create_merge_tables(
         db_path=DB_PATH,
@@ -7042,13 +7056,13 @@ if __name__ == "__main__":
     rename_msno_to_user_id(
         db_path=DB_PATH,
         target_tables=[
-            "train_v1",
-            "train_v2",
-            "transactions_v1",
-            "transactions_v2",
-            "user_logs_v1",
-            "user_logs_v2",
-            "members_v3",
+            # "train_v1",
+            # "train_v2",
+            # "transactions_v1",
+            # "transactions_v2",
+            # "user_logs_v1",
+            # "user_logs_v2",
+            # "members_v3",
 
             "train_merge",
             "transactions_merge",
@@ -7058,15 +7072,6 @@ if __name__ == "__main__":
             # "user_id_map",
         ]
     )
-
-    # # 9.1.1 전이행렬 분석 히트맵 저장
-    # analyze_churn_transition(
-    #     db_path=DB_PATH,
-    #     train_v1_table="train_v1",
-    #     train_v2_table="train_v2",
-    #     output_dir="data/analysis",
-    #     reference_table="members_merge",  # 현재 기준 유저만 분석
-    # )
 
     # 9.1.2. Churn 전이 기반 필터링 (v1=0 & v2=0/1인 유저만 남김)
     filter_by_churn_transition(
@@ -7083,6 +7088,30 @@ if __name__ == "__main__":
         v1_churn_value=0,           # train_v1에서 is_churn=0인 유저
         v2_churn_values=[0, 1],     # train_v2에서 is_churn이 0 또는 1인 유저
     )
+
+
+    export_to_parquet(
+        db_path=DB_PATH,
+        output_dir=PARQUET_DIR,
+        tables=[
+            "train_merge",
+            "transactions_merge",
+            "user_logs_merge",
+            "members_merge",
+
+            "user_id_map",
+        ],
+        suffix="1",
+    )
+
+    # # 9.1.1 전이행렬 분석 히트맵 저장
+    # analyze_churn_transition(
+    #     db_path=DB_PATH,
+    #     train_v1_table="train_v1",
+    #     train_v2_table="train_v2",
+    #     output_dir="data/analysis",
+    #     reference_table="members_merge",  # 현재 기준 유저만 분석
+    # )
 
     # # 9.2.1. 중복 트랜잭션 비율 분석 표 출력 및 결과 저장
     # analyze_duplicate_transactions(
@@ -7110,6 +7139,17 @@ if __name__ == "__main__":
         num_samples=5,
         dry_run=False,
     )
+    export_to_parquet(
+        db_path=DB_PATH,
+        output_dir=PARQUET_DIR,
+        tables=[
+            "train_merge",
+            "transactions_merge",
+            "user_logs_merge",
+            "members_merge",
+        ],
+        suffix="6",
+    )
 
     # 9.3.1. total_secs 범위 밖 값을 NULL로 변환
     nullify_out_of_range(
@@ -7133,6 +7173,17 @@ if __name__ == "__main__":
         num_samples=5,
         dry_run=False,
     )
+    export_to_parquet(
+        db_path=DB_PATH,
+        output_dir=PARQUET_DIR,
+        tables=[
+            "train_merge",
+            "transactions_merge",
+            "user_logs_merge",
+            "members_merge",
+        ],
+        suffix="7",
+    )
 
     # # 9.4.1. plan_days가 30, 31인 트랜잭션만 가진 유저 수 분석
     # analyze_plan_days_30_31_users(
@@ -7154,6 +7205,17 @@ if __name__ == "__main__":
         max_year=2017,
         num_samples=5,
         dry_run=False,
+    )
+    export_to_parquet(
+        db_path=DB_PATH,
+        output_dir=PARQUET_DIR,
+        tables=[
+            "train_merge",
+            "transactions_merge",
+            "user_logs_merge",
+            "members_merge",
+        ],
+        suffix="8",
     )
 
     # # analyze
@@ -7229,6 +7291,17 @@ if __name__ == "__main__":
         num_samples=5,
         dry_run=False,
     )
+    export_to_parquet(
+        db_path=DB_PATH,
+        output_dir=PARQUET_DIR,
+        tables=[
+            "train_merge",
+            "transactions_merge",
+            "user_logs_merge",
+            "members_merge",
+        ],
+        suffix="9",
+    )
 
     # 12.1. plan_days_diff 컬럼 추가
     add_plan_days_diff(
@@ -7265,6 +7338,17 @@ if __name__ == "__main__":
         num_samples=5,
         dry_run=False,
     )
+    export_to_parquet(
+        db_path=DB_PATH,
+        output_dir=PARQUET_DIR,
+        tables=[
+            "train_merge",
+            "transactions_merge",
+            "user_logs_merge",
+            "members_merge",
+        ],
+        suffix="10",
+    )
 
     # # 13.3.1. is_cancel expire_date < prev_prev_expire_date 분석
     # analyze_cancel_expire_before_prev_prev_expire(
@@ -7288,6 +7372,17 @@ if __name__ == "__main__":
         num_samples=5,
         dry_run=False,
     )
+    export_to_parquet(
+        db_path=DB_PATH,
+        output_dir=PARQUET_DIR,
+        tables=[
+            "train_merge",
+            "transactions_merge",
+            "user_logs_merge",
+            "members_merge",
+        ],
+        suffix="11",
+    )
 
     # # 14.1. 연속 is_cancel=1 트랜잭션 분석
     # analyze_consecutive_cancel_transactions(
@@ -7310,6 +7405,17 @@ if __name__ == "__main__":
         ],
         num_samples=5,
         dry_run=False,
+    )
+    export_to_parquet(
+        db_path=DB_PATH,
+        output_dir=PARQUET_DIR,
+        tables=[
+            "train_merge",
+            "transactions_merge",
+            "user_logs_merge",
+            "members_merge",
+        ],
+        suffix="12",
     )
 
     # 14.3. members_merge에 membership_expire_date가 2017년 3월인 마지막 트랜잭션 정보 추가
@@ -7397,38 +7503,28 @@ if __name__ == "__main__":
     #     dry_run=False,  # True로 설정하면 실제 변경 없이 영향 행 수만 출력
     # )
 
-    # 21. Parquet 내보내기
-    export_to_parquet(
-        db_path=DB_PATH,
-        output_dir=PARQUET_DIR,
-        tables=[
-            # "raw_train_v1",
-            # "raw_train_v2",
-            # "raw_transactions_v1",
-            # "raw_transactions_v2",
-            # "raw_user_logs_v1",
-            # "raw_user_logs_v2",
-            # "raw_members_v3",
+    # # 21. Parquet 내보내기
+    # export_to_parquet(
+    #     db_path=DB_PATH,
+    #     output_dir=PARQUET_DIR,
+    #     tables=[
+    #         "raw_train_v1",
+    #         "raw_train_v2",
+    #         "raw_transactions_v1",
+    #         "raw_transactions_v2",
+    #         "raw_user_logs_v1",
+    #         "raw_user_logs_v2",
+    #         "raw_members_v3",
 
-            # "train_v1",
-            # "train_v2",
-            # "transactions_v1",
-            # "transactions_v2",
-            # "user_logs_v1",
-            # "user_logs_v2",
-            # "members_v3",
+    #         "train_merge",
+    #         "transactions_merge",
+    #         "user_logs_merge",
+    #         "members_merge",
+    #         "transactions_seq",
 
-            "train_merge",
-            "transactions_merge",
-            "user_logs_merge",
-            "members_merge",
-            "transactions_seq",
-
-            "user_id_map",
-
-            # "user_logs_with_transactions"
-        ],
-    )
+    #         "user_id_map",
+    #     ],
+    # )
 
     # (선택) 최종 데이터베이스 정보 출력
     show_database_info(db_path=DB_PATH)

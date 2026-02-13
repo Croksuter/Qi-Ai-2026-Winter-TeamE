@@ -10,7 +10,7 @@ Phase 1: 사전 테이블 생성
 
 Phase 2: Feature 계산
     4. user_logs_features (21개)
-    5. transactions_features (7개)
+    5. transactions_features (8개)
     6. members_features (2개)
 
 Phase 3: 통합 및 내보내기
@@ -114,6 +114,7 @@ def create_user_last_txn(
         t.payment_plan_days,
         t.is_cancel AS last_is_cancel,
         t.payment_method_id,
+        t.is_auto_renew,
         -- 직전 멤버십 갱신 기간 (days)
         m.last_expire_date - t.transaction_date AS membership_period,
         -- user_logs 조회 범위
@@ -619,7 +620,7 @@ def create_user_logs_features(
 
 
 # ============================================================================
-# 2.2 transactions_features 생성 (7개)
+# 2.2 transactions_features 생성 (8개)
 # ============================================================================
 def create_transactions_features(
     db_path: str,
@@ -630,11 +631,12 @@ def create_transactions_features(
     dry_run: bool = False,
 ) -> None:
     """
-    transactions 기반 피처 7개를 생성합니다.
+    transactions 기반 피처 8개를 생성합니다.
 
     피처 목록:
     - payment_plan_months: 결제 플랜 기간 (months)
     - last_is_cancel: 취소로 인한 만료 여부
+    - last_is_auto_renew: 자동 갱신 여부 (p_tx가 cancel이면 pp_tx 사용)
     - payment_method_id: 결제 수단
     - membership_months: 이전 멤버십 유지 기간 (months)
     - tx_seq_length: 이전 트랜잭션 수
@@ -649,7 +651,7 @@ def create_transactions_features(
         target_table: 생성할 테이블 이름
         dry_run: True면 실제 변경 없이 로그만 출력
     """
-    logger.info(f"=== {target_table} 생성 시작 (7개 피처) ===")
+    logger.info(f"=== {target_table} 생성 시작 (8개 피처) ===")
     if dry_run:
         logger.info("*** DRY RUN 모드 - 실제 변경 없음 ***")
 
@@ -667,6 +669,12 @@ def create_transactions_features(
             ELSE ult.payment_plan_days / 30.0
         END AS payment_plan_months,
         ult.last_is_cancel,
+        -- last_is_auto_renew: p_tx가 cancel이면 pp_tx의 is_auto_renew 사용
+        CASE
+            WHEN ult.last_is_cancel = 1 AND pp.is_auto_renew IS NOT NULL
+            THEN pp.is_auto_renew
+            ELSE ult.is_auto_renew
+        END AS last_is_auto_renew,
         ult.payment_method_id,
         -- membership_months: days -> months
         COALESCE(umh.membership_duration, 0) / 30.0 AS membership_months,
@@ -796,9 +804,9 @@ def create_ml_features(
     """
     모든 피처를 통합한 ML 학습용 테이블을 생성합니다.
 
-    총 30개 피처:
+    총 31개 피처:
     - user_logs: 21개
-    - transactions: 7개
+    - transactions: 8개
     - members: 2개
     + 타겟: is_churn
 
@@ -811,7 +819,7 @@ def create_ml_features(
         target_table: 생성할 테이블 이름
         dry_run: True면 실제 변경 없이 로그만 출력
     """
-    logger.info(f"=== {target_table} 생성 시작 (30개 피처 + 타겟) ===")
+    logger.info(f"=== {target_table} 생성 시작 (31개 피처 + 타겟) ===")
     if dry_run:
         logger.info("*** DRY RUN 모드 - 실제 변경 없음 ***")
 
@@ -848,9 +856,10 @@ def create_ml_features(
         ul.num_25_ratio,
         ul.num_100_ratio,
 
-        -- transactions 기반 (7개)
+        -- transactions 기반 (8개)
         tx.payment_plan_months,
         tx.last_is_cancel,
+        tx.last_is_auto_renew,
         tx.payment_method_id,
         tx.membership_months,
         tx.tx_seq_length,
@@ -953,7 +962,7 @@ def validate_ml_features(
 
     검증 항목:
     - 행 수 확인
-    - 컬럼 수 확인 (32개: user_id + is_churn + 30 features)
+    - 컬럼 수 확인 (33개: user_id + is_churn + 31 features)
     - is_churn 분포
     - 각 피처의 NULL 비율
     - 값 범위 확인 (months, hours 정규화 검증)
@@ -970,7 +979,7 @@ def validate_ml_features(
     row_count = con.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()[0]
     cols = [row[0] for row in con.execute(f"DESCRIBE {table_name}").fetchall()]
     logger.info(f"  행 수: {row_count:,}")
-    logger.info(f"  컬럼 수: {len(cols)} (예상: 32)")
+    logger.info(f"  컬럼 수: {len(cols)} (예상: 33)")
 
     # is_churn 분포
     churn_dist = con.execute(f"""
@@ -1303,7 +1312,7 @@ if __name__ == "__main__":
         dry_run=DRY_RUN,
     )
 
-    # 2.2 transactions_features 생성 (7개)
+    # 2.2 transactions_features 생성 (8개)
     create_transactions_features(
         db_path=DB_PATH,
         dry_run=DRY_RUN,
