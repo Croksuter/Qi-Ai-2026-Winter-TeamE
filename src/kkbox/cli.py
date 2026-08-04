@@ -6,7 +6,8 @@ import argparse
 import json
 from pathlib import Path
 
-from kkbox.config import RawConfig
+from kkbox.config import PipelineConfig, RawConfig
+from kkbox.pipeline import STAGES, PipelineError, run_pipeline, verify_pipeline
 from kkbox.raw import RawDataError, convert_many, inventory, verify
 
 
@@ -24,6 +25,16 @@ def _parser() -> argparse.ArgumentParser:
     convert.add_argument("--config", type=Path)
     convert.add_argument("--dataset")
     convert.add_argument("--force", action="store_true")
+
+    pipeline = commands.add_parser("pipeline", help="run reproducible Parquet processing stages")
+    pipeline_commands = pipeline.add_subparsers(dest="pipeline_command", required=True)
+    run = pipeline_commands.add_parser("run")
+    run.add_argument("--config", type=Path)
+    run.add_argument("--from", dest="from_stage", choices=STAGES, default="ingest")
+    run.add_argument("--to", dest="to_stage", choices=STAGES, default="features")
+    run.add_argument("--clean", action="store_true")
+    pipeline_verify = pipeline_commands.add_parser("verify")
+    pipeline_verify.add_argument("--config", type=Path)
     return parser
 
 
@@ -39,7 +50,20 @@ def main() -> None:
             elif args.raw_command == "verify":
                 verify(config)
                 print("raw verification passed")
-    except (RawDataError, KeyError) as error:
+        elif args.command == "pipeline":
+            config = PipelineConfig.load(args.config)
+            if args.pipeline_command == "run":
+                completed = run_pipeline(
+                    config,
+                    from_stage=args.from_stage,
+                    to_stage=args.to_stage,
+                    clean=args.clean,
+                )
+                print("pipeline stages completed: " + ", ".join(completed))
+            elif args.pipeline_command == "verify":
+                result = verify_pipeline(config)
+                print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
+    except (PipelineError, RawDataError, KeyError) as error:
         raise SystemExit(str(error)) from error
 
 

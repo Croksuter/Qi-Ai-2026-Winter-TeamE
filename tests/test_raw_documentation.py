@@ -11,9 +11,7 @@ def _documented_config(tmp_path: Path) -> RawConfig:
     config = replace(RawConfig.load(), raw_dir=tmp_path)
     names = [Path(source.member).name for source in config.sources]
     (tmp_path / "DATA.md").write_text(
-        "\n".join(
-            [*names, "member.csv was legacy wording", "members.csv replaces members_v3.csv"]
-        ),
+        "\n".join([*names, "member.csv was legacy wording", "members.csv replaces members_v3.csv"]),
         encoding="utf-8",
     )
     (tmp_path / "OVERVIEW.md").write_text("KKBox source overview", encoding="utf-8")

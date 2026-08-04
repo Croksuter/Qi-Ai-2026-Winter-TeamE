@@ -78,6 +78,11 @@ class PipelineConfig:
     stage_manifest_dir: Path
     threads: int
     inputs: dict[str, str]
+    version_pairs: dict[str, tuple[str, str]]
+    expected_rows: int
+    expected_columns: int
+    expected_unique_users: int
+    expected_nulls: int
 
     @classmethod
     def load(cls, path: Path | None = None) -> PipelineConfig:
@@ -86,6 +91,7 @@ class PipelineConfig:
             data = tomllib.load(handle)
 
         pipeline = data["pipeline"]
+        verification = data["verification"]
         project_root = config_path.resolve().parents[1]
         return cls(
             project_root=project_root,
@@ -96,4 +102,11 @@ class PipelineConfig:
             stage_manifest_dir=project_root / pipeline["stage_manifest_dir"],
             threads=pipeline["threads"],
             inputs=dict(data["inputs"]),
+            version_pairs={
+                name: (pair[0], pair[1]) for name, pair in data["version_pairs"].items()
+            },
+            expected_rows=verification["expected_rows"],
+            expected_columns=verification["expected_columns"],
+            expected_unique_users=verification["expected_unique_users"],
+            expected_nulls=verification["expected_nulls"],
         )

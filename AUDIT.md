@@ -6,50 +6,61 @@ blockers record the commit and verification that resolved them.
 ## KKBOX-AUD-001 — Archive and legacy input names disagree
 
 - Severity: High
-- Status: open
+- Status: resolved
 - Evidence: `README.md:38`, `src/main.py:6948`
 - Risk: a clean checkout cannot create the table names expected by the legacy pipeline.
-- Suggested fix: use the checked-in raw source map and explicit logical table mapping.
+- Resolution: `configs/pipeline.toml` maps canonical Parquet filenames to the exact legacy logical
+  view names and declares every v1/v2 pair.
+- Verification: ingest-stage strict table validation.
 
 ## KKBOX-AUD-002 — Missing inputs are silently skipped
 
 - Severity: High
-- Status: open
+- Status: resolved
 - Evidence: `src/utils.py:382`, `src/utils.py:456`
 - Risk: partial data can look like a successful pipeline run.
-- Suggested fix: validate every required input and table before starting a stage.
+- Resolution: the new runner validates all raw files, tables, non-empty row counts, and required
+  columns before and after every legacy transform block.
+- Verification: `tests/test_pipeline.py::test_missing_or_empty_stage_table_is_fatal`
 
 ## KKBOX-AUD-003 — Legacy pipeline mutates reused DuckDB state
 
 - Severity: High
-- Status: open
+- Status: resolved
 - Evidence: `src/main.py:1041`, `src/main.py:1230`, `src/main.py:1408`
 - Risk: results depend on prior local DB contents and rerun order.
-- Suggested fix: build a disposable work DB from canonical raw Parquet for every clean run.
+- Resolution: every run recreates `data/work/kkbox.duckdb`; later-stage runs restore a verified
+  immutable checkpoint instead of reusing prior DB state.
+- Verification: `src/kkbox/pipeline.py::_reset_work_database`
 
 ## KKBOX-AUD-004 — DuckDB path is stale and inconsistent
 
 - Severity: Medium
-- Status: open
+- Status: resolved
 - Evidence: `src/main.py:6947`, `src/feature-engineer-for-ml.py:1278`
 - Risk: scripts create or inspect different databases.
-- Suggested fix: use only the configured `data/work/kkbox.duckdb` path.
+- Resolution: all CLI stages pass the configured `data/work/kkbox.duckdb` path explicitly.
+- Verification: `configs/pipeline.toml` and `src/kkbox/pipeline.py`
 
 ## KKBOX-AUD-005 — CSV dtype depends on the first pandas chunk
 
 - Severity: Medium
-- Status: open
+- Status: resolved
 - Evidence: `src/utils.py:404`
 - Risk: later rows can fail or be coerced based on first-chunk values.
-- Suggested fix: stream through DuckDB with schemas pinned in `configs/raw_sources.toml`.
+- Resolution: raw conversion uses DuckDB stdin with the explicit schemas in
+  `configs/raw_sources.toml`; pandas chunk inference is not used.
+- Verification: canonical raw manifest schemas and `tests/test_stream_worker.py`
 
 ## KKBOX-AUD-006 — Large artifact Git policy has gaps
 
 - Severity: Medium
-- Status: open
+- Status: resolved
 - Evidence: `.gitignore:13`, previously tracked root `data.duckdb`
 - Risk: generated DB and result files can enter Git.
-- Suggested fix: ignore the full data root and DuckDB artifacts; track manifests only.
+- Resolution: `/data/`, `/artifacts/`, DuckDB files, and WAL files are ignored; previously tracked
+  generated artifacts were moved into the ignored legacy snapshot.
+- Verification: `.gitignore` and Git status.
 
 ## KKBOX-AUD-007 — Run documentation references removed scripts
 
@@ -157,3 +168,36 @@ blockers record the commit and verification that resolved them.
 - Resolution: treat the verified singular spelling as legacy wording only when `members_v3.csv` is
   also documented; it never becomes a configured input.
 - Verification: `tests/test_raw_documentation.py` and successful `kkbox raw inventory`.
+
+## KKBOX-AUD-018 — Churn transition used stale table names after ID conversion
+
+- Severity: High
+- Status: resolved
+- Evidence: legacy `src/main.py` called transition filtering with `train_v1`/`train_v2` after merge
+  tables had been converted from string `msno` to integer IDs; canonical views are named
+  `raw_train_v1` and `raw_train_v2`.
+- Risk: the legacy function returned after logging a missing table, leaving the intended cohort
+  filter unapplied.
+- Resolution: execute the transition filter before ID mapping and use the configured raw train pair;
+  assert common user IDs before and after mapping.
+- Verification: pipeline merge-stage contracts and dedicated reviewer review.
+
+## KKBOX-AUD-019 — Raw verify rewrote a timestamp-only manifest
+
+- Severity: Medium
+- Status: resolved
+- Evidence: `inventory()` previously changed `updated_at` on every verification.
+- Risk: identical raw inputs produced a different input manifest hash and invalidated checkpoints.
+- Resolution: write the raw manifest only when its timestamp-independent content changes.
+- Verification: `tests/test_raw_transaction.py::test_inventory_is_idempotent_when_nothing_changes`
+
+## KKBOX-AUD-020 — Common-user invariant compares counts, not sets
+
+- Severity: Medium
+- Status: open
+- Evidence: `src/kkbox/pipeline.py::_assert_common_users` compares only distinct-user counts.
+- Risk: two tables with equal counts but different user sets could pass a checkpoint invariant.
+- Reproduction: give two required tables different `user_id` values with the same distinct count.
+- Suggested fix: compare every table to a reference with symmetric `EXCEPT` queries.
+- Verification evidence: dedicated batch-2 reviewer finding; current transforms apply the same filters
+  to every target table, so this is not a migration blocker.

@@ -14,3 +14,5 @@ def test_pipeline_uses_raw_parquet() -> None:
 
     assert config.inputs["raw_train_v1"] == "train.parquet"
     assert all(name.endswith(".parquet") for name in config.inputs.values())
+    assert config.version_pairs["train"] == ("raw_train_v1", "raw_train_v2")
+    assert config.expected_rows == 650_419

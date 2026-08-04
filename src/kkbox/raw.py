@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -168,6 +169,7 @@ def inventory(config: RawConfig) -> dict[str, Any]:
         config.lock_manifest,
         {"schema_version": 1, "raw_directory": "data/raw", "sources": {}},
     )
+    previous = deepcopy(manifest)
     manifest.setdefault("sources", {})
     manifest["documentation_validation"] = validate_raw_documentation(config)
 
@@ -229,8 +231,15 @@ def inventory(config: RawConfig) -> dict[str, Any]:
         else:
             record["status"] = "missing"
 
-    manifest["updated_at"] = utc_now()
-    write_json_atomic(config.lock_manifest, manifest)
+    previous_without_timestamp = {
+        key: value for key, value in previous.items() if key != "updated_at"
+    }
+    current_without_timestamp = {
+        key: value for key, value in manifest.items() if key != "updated_at"
+    }
+    if current_without_timestamp != previous_without_timestamp:
+        manifest["updated_at"] = utc_now()
+        write_json_atomic(config.lock_manifest, manifest)
     return manifest
 
 

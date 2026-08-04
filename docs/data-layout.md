@@ -26,4 +26,10 @@ CSV member against `configs/raw_sources.toml`; absent local Markdown does not bl
 uv run kkbox raw inventory
 uv run kkbox raw convert
 uv run kkbox raw verify
+uv run kkbox pipeline run --clean
+uv run kkbox pipeline run --from filters --to features
+uv run kkbox pipeline verify
 ```
+
+Pipeline stages are `ingest`, `merge`, `filters`, `sequences`, and `features`. Starting after
+`merge` restores the previous verified checkpoint into a newly created work database.
