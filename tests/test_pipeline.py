@@ -1,3 +1,5 @@
+import subprocess
+import sys
 from pathlib import Path
 
 import duckdb
@@ -234,3 +236,30 @@ def test_transaction_windows_are_independent_of_physical_row_order(tmp_path: Pat
 def test_reversed_stage_range_fails_before_execution(tmp_path: Path) -> None:
     with pytest.raises(PipelineError, match="comes after"):
         run_pipeline(_config(tmp_path), from_stage="features", to_stage="merge")
+
+
+@pytest.mark.parametrize(
+    ("script", "expected_message"),
+    (
+        ("main.py", "Direct execution of src/main.py is disabled"),
+        (
+            "feature-engineer-for-ml.py",
+            "Direct execution of src/feature-engineer-for-ml.py is disabled",
+        ),
+    ),
+)
+def test_legacy_script_direct_execution_is_blocked(
+    tmp_path: Path, script: str, expected_message: str
+) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, "-S", str(project_root / "src" / script)],
+        cwd=tmp_path,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode != 0
+    assert expected_message in result.stderr
+    assert not (tmp_path / "data").exists()

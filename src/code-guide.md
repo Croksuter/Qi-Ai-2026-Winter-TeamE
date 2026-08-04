@@ -1,6 +1,9 @@
 # KKBox 프로젝트 코드 가이드
 
-이 문서는 `main.py`와 `feature-engineer.py`의 코드 스타일 및 구현 패턴을 분석하여 정리한 것입니다.
+> 이 문서는 legacy transform 구현 패턴 참고용이다. 실행 경로와 데이터 위치는 `README.md`,
+> `docs/data-layout.md`, `AUDIT.md`가 우선하며 직접 스크립트 실행은 지원하지 않는다.
+
+이 문서는 `main.py`와 `feature-engineer-for-ml.py`의 코드 스타일 및 구현 패턴을 분석하여 정리한 것입니다.
 향후 코드 작성 시 참고용으로 사용합니다.
 
 ---
@@ -339,7 +342,7 @@ if __name__ == "__main__":
     # ========================================================================
     # 상수 설정
     # ========================================================================
-    DB_PATH = "data/data.duckdb"
+    DB_PATH = "data/work/kkbox.duckdb"
     CSV_DIR = "data/csv"
     PARQUET_DIR = "data/parquet"
 

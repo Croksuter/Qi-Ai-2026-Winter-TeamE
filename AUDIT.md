@@ -37,10 +37,12 @@ blockers record the commit and verification that resolved them.
 
 - Severity: Medium
 - Status: resolved
-- Evidence: `src/main.py:6947`, `src/feature-engineer-for-ml.py:1278`
+- Evidence: legacy direct-entry blocks in `src/main.py` and `src/feature-engineer-for-ml.py`
 - Risk: scripts create or inspect different databases.
-- Resolution: all CLI stages pass the configured `data/work/kkbox.duckdb` path explicitly.
-- Verification: `configs/pipeline.toml` and `src/kkbox/pipeline.py`
+- Resolution: all CLI stages pass the configured `data/work/kkbox.duckdb` path explicitly, and both
+  legacy modules terminate before their stale direct-entry blocks can create or mutate a database.
+- Verification: `configs/pipeline.toml`, `src/kkbox/pipeline.py`, and
+  `tests/test_pipeline.py::test_legacy_script_direct_execution_is_blocked`.
 
 ## KKBOX-AUD-005 — CSV dtype depends on the first pandas chunk
 
@@ -65,10 +67,15 @@ blockers record the commit and verification that resolved them.
 ## KKBOX-AUD-007 — Run documentation references removed scripts
 
 - Severity: Low
-- Status: open
-- Evidence: `README.md:58`, `src/structure-guide.md`
+- Status: resolved
+- Evidence: the previous `src/structure-guide.md`, `CLAUDE.md`, `codex.md`, and `src/code-guide.md`
+  referenced removed scripts, CSV directories, or `data/data.duckdb`.
 - Risk: documented commands cannot run.
-- Suggested fix: replace legacy commands with the `kkbox` CLI after migration.
+- Resolution: make `README.md`, `docs/data-layout.md`, configs, manifests, and `AUDIT.md` the
+  authoritative contract; replace execution commands and data paths with the `kkbox` CLI layout;
+  mark retained research counts and implementation notes as legacy reference material.
+- Verification: Markdown search finds no active direct-execution command, removed daily feature
+  script, or stale DuckDB path; `src/structure-guide.md` documents the current five-stage pipeline.
 
 ## KKBOX-AUD-008 — Raw documentation contains a superseded members filename
 
@@ -210,22 +217,25 @@ blockers record the commit and verification that resolved them.
 
 - Severity: High
 - Status: open
-- Evidence: the deprecated stage documentation says feature engineering consumes the 675,767-user
-  `5. filter 4` cohort, but direct `user_id` anti-joins show that final `ml_features.parquet` contains
-  513 users absent from filter 4 and omits 25,861 filter-4 users. It also contains 510 users absent
-  from `3. filter 2`. All 649,906 users shared by filter-4 train and final feature data have matching
-  `is_churn`, ruling out a simple ID-map mismatch.
+- Evidence: the deprecated `ml_features.parquet` was written on 2026-02-11 09:19, while every
+  preserved preprocess/filter checkpoint was written on 2026-02-12 21:42 or later. It therefore
+  cannot be downstream of those checkpoint files. Direct `user_id` anti-joins show that final
+  feature data contains 513 users absent from filter 4 and omits 25,861 filter-4 users; it contains
+  510 users absent from filter 2. All 649,906 shared filter-4 users have matching `is_churn`, ruling
+  out a simple ID-map mismatch.
 - Risk: the 650,419-row final artifact and its content fingerprint cannot be reproduced from the
-  supplied legacy checkpoints or the documented “negative term” filter alone.
+  supplied legacy checkpoints or a simple negative-term predicate.
 - Reproduction: anti-join the final feature `user_id` set against each deprecated
   `members_merge_*.parquet`; independently rebuilding membership periods from filter 4 yields only
-  3,095 negative users, not the documented 25,348-row reduction.
+  3,095 negative users, not the 25,348-row cohort reduction. Compare filesystem timestamps to prove
+  the final artifact predates its alleged inputs.
 - Suggested fix: recover the exact feature-generation input/version or the omitted cohort predicate;
   do not weaken the 650,419-row hard gate or delete deprecated data meanwhile.
-- Verification evidence: after restoring the complete legacy ID domain, the canonical run stopped
-  at 675,818 rows with 3,096 negative-term users. Against the deprecated final artifact it has
-  25,872 new-only and 473 legacy-only users, with no churn-label mismatch among shared users. Direct
-  DuckDB comparison of all deprecated stage/final Parquets was performed on 2026-08-05.
+- Verification evidence: the deterministic canonical feature run creates 677,903 rows, 34 columns,
+  677,903 unique users, and no NULLs, then fails the unchanged row-count gate. The 2026-04-06
+  `ml_features(renew)_filter_15.parquet` reuses exactly the older 650,419-user cohort but differs in
+  all 650,419 full feature rows, confirming a later feature recalculation on the same unavailable
+  cohort rather than provenance from the preserved checkpoints.
 
 ## KKBOX-AUD-022 — Migration renumbered IDs after cohort filtering
 
@@ -375,3 +385,32 @@ blockers record the commit and verification that resolved them.
   `tests/test_pipeline.py::test_checkpoint_file_is_independent_of_source_row_order`. Production runs
   took roughly six and three minutes and emitted byte-identical manifests. If future scale regresses,
   add reviewed table-specific stable keys without weakening file reproducibility.
+
+## KKBOX-AUD-031 — Legacy modules still exposed destructive standalone entrypoints
+
+- Severity: High
+- Status: resolved
+- Evidence: the `__main__` blocks in `src/main.py` and `src/feature-engineer-for-ml.py` referenced
+  `data/data.duckdb` and immediately executed long in-place mutation sequences.
+- Risk: following an old command could create a new database at the wrong path, mutate partial state,
+  or export artifacts outside the manifest-controlled pipeline.
+- Reproduction: run either legacy Python file directly from a directory without the old database.
+- Resolution: both modules exit before the legacy main block and direct users to the equivalent
+  `kkbox pipeline` command. Import-based orchestration remains unchanged.
+- Verification: `tests/test_pipeline.py::test_legacy_script_direct_execution_is_blocked` runs each
+  file from an empty temporary directory and verifies nonzero exit, migration guidance, and no
+  created `data/` directory. The dedicated reviewer approved the mutation-safety change.
+
+## KKBOX-AUD-032 — Direct-run guard originally depended on installed third-party packages
+
+- Severity: Low
+- Status: resolved
+- Evidence: dedicated reviewer inspection of the first batch-5 version found both `__main__` guards
+  after imports of DuckDB, pandas, and plotting libraries.
+- Risk: bare `python src/<legacy-script>.py` could fail on an unavailable dependency before showing
+  the migration instruction, even though a configured environment was protected from mutation.
+- Reproduction: invoke either legacy script with Python site-package loading disabled.
+- Resolution: move the guard immediately after each module docstring, before any import or other
+  executable statement.
+- Verification: `tests/test_pipeline.py::test_legacy_script_direct_execution_is_blocked` invokes both
+  scripts with `python -S`, still receives the intended migration guidance, and creates no data.

@@ -22,6 +22,12 @@ Phase 3: 통합 및 내보내기
     - days -> months: / 30
 """
 
+if __name__ == "__main__":
+    raise SystemExit(
+        "Direct execution of src/feature-engineer-for-ml.py is disabled. "
+        "Use `uv run kkbox pipeline run --from features --to features`."
+    )
+
 import os
 import logging
 from typing import Optional

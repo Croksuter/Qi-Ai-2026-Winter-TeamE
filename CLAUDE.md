@@ -1,5 +1,9 @@
 # KKBox Churn Prediction - Claude Reference Document
 
+> 이 문서의 수치와 함수별 설명은 legacy 연구 참고 자료다. 실행 계약은 `README.md`,
+> `docs/data-layout.md`, `configs/*.toml`, `AUDIT.md`가 우선한다. 데이터 변경은
+> `uv run kkbox ...` CLI로만 수행하며 legacy Python 스크립트를 직접 실행하지 않는다.
+
 이 문서는 KKBox 프로젝트의 데이터 구조, 전처리 파이프라인, 테이블 스키마를 종합 정리한 참조 문서입니다.
 
 ---
@@ -285,20 +289,24 @@ KKBox/
 ├── README.md                    # 프로젝트 개요
 ├── codex.md                     # 코드베이스 노트
 ├── pyproject.toml               # 의존성 (uv)
+├── configs/                     # raw 및 pipeline 계약
+├── docs/                        # canonical 데이터 배치 문서
+├── manifests/                   # raw lock; stage manifest는 runtime
 ├── src/
-│   ├── main.py                  # 전처리 파이프라인 (핵심)
+│   ├── kkbox/                   # CLI와 orchestration
+│   ├── main.py                  # import-only legacy transform
 │   ├── utils.py                 # 범용 유틸리티
-│   ├── feature-engineer-for-ml.py   # ML 피처 생성
-│   ├── feature-engineer-for-daily.py # 일별 피처 생성
+│   ├── feature-engineer-for-ml.py   # import-only feature transform
 │   ├── code-guide.md            # 코드 스타일 가이드
 │   ├── structure-guide.md       # 구조 가이드
 │   ├── feature-engineer-plan-for-ml.md # 피처 설계 문서
 │   └── feature-formulas.md      # 피처 계산식
 └── data/
-    ├── data.duckdb              # DuckDB 데이터베이스 (~35GB)
-    ├── csv/                     # 원본 CSV
-    ├── parquet/                 # Parquet 출력
-    └── analysis/                # 분석 결과 그래프
+    ├── raw/                     # canonical Parquet 원본
+    ├── work/                    # 재생성 가능한 DuckDB
+    ├── stages/                  # 단계별 checkpoint
+    ├── processed/               # 최종 feature
+    └── .deprecated/             # 삭제 금지 legacy evidence
 ```
 
 ---
@@ -310,10 +318,10 @@ KKBox/
 uv sync
 
 # 전처리 실행
-uv run python src/main.py
+uv run kkbox pipeline run --clean
 
 # 피처 엔지니어링
-uv run python src/feature-engineer-for-ml.py
+uv run kkbox pipeline run --from features --to features
 ```
 
 ---
@@ -407,7 +415,7 @@ if __name__ == "__main__":
     # ========================================================================
     # 상수 설정
     # ========================================================================
-    DB_PATH = "data/data.duckdb"
+    DB_PATH = "data/work/kkbox.duckdb"
     CSV_DIR = "data/csv"
     PARQUET_DIR = "data/parquet"
 
@@ -662,7 +670,7 @@ def analyze_distribution(
 
 ```python
 if __name__ == "__main__":
-    DB_PATH = "data/data.duckdb"
+    DB_PATH = "data/work/kkbox.duckdb"
 
     # ========================================================================
     # Phase 1: 분석 (선택적, 주석 처리 가능)
