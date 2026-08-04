@@ -27,7 +27,8 @@
     "members_v3": {
       "archive": "members_v3.csv.7z",
       "archive_member": "members_v3.csv",
-      "archive_present": true,
+      "archive_present": false,
+      "archive_removed_at": "2026-08-04T14:28:12.983285+00:00",
       "archive_sha256": "a0e0b92b2ef9cc11d748c7499121670923ea19ec7702790c8d0a25174feb159f",
       "columns": [
         {
@@ -56,15 +57,48 @@
         }
       ],
       "compressed_bytes_expected": 242308558,
+      "converted_at": "2026-08-04T14:28:12.957356+00:00",
       "expected_rows": 6769473,
       "output": "members_v3.parquet",
-      "status": "archive_pending_conversion",
+      "parquet": {
+        "bytes": 236127029,
+        "row_count": 6769473,
+        "schema": [
+          {
+            "name": "msno",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "city",
+            "type": "BIGINT"
+          },
+          {
+            "name": "bd",
+            "type": "BIGINT"
+          },
+          {
+            "name": "gender",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "registered_via",
+            "type": "BIGINT"
+          },
+          {
+            "name": "registration_init_time",
+            "type": "BIGINT"
+          }
+        ],
+        "sha256": "0c253e15e796dda347d5c959e3a19167aa771150f72e991080ac3a1a9ddbeaa3"
+      },
+      "status": "canonical",
       "uncompressed_bytes_expected": 427921437
     },
     "sample_submission_v2": {
       "archive": "sample_submission_v2.csv.7z",
       "archive_member": "data/churn_comp_refresh/sample_submission_v2.csv",
-      "archive_present": true,
+      "archive_present": false,
+      "archive_removed_at": "2026-08-04T15:06:47.706126+00:00",
       "archive_sha256": "329dfe694ccc76c785d85b413997954d3f2128512789ad461d2766b84b96339f",
       "columns": [
         {
@@ -77,15 +111,32 @@
         }
       ],
       "compressed_bytes_expected": 30666957,
+      "converted_at": "2026-08-04T15:06:47.703546+00:00",
       "expected_rows": 907471,
       "output": "sample_submission_v2.parquet",
-      "status": "archive_pending_conversion",
+      "parquet": {
+        "bytes": 30156927,
+        "row_count": 907471,
+        "schema": [
+          {
+            "name": "msno",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "is_churn",
+            "type": "BIGINT"
+          }
+        ],
+        "sha256": "e1ad7e1ffb5f1523b7a2693b2c623d6adee3210e08b89acd009ff6219d6a3743"
+      },
+      "status": "canonical",
       "uncompressed_bytes_expected": 42651151
     },
     "sample_submission_zero": {
       "archive": "sample_submission_zero.csv.7z",
       "archive_member": "sample_submission_zero.csv",
-      "archive_present": true,
+      "archive_present": false,
+      "archive_removed_at": "2026-08-04T15:06:46.267532+00:00",
       "archive_sha256": "8d709c30a1e7dc523751bc376ce45240c013726f4a053c333bcbd1fc81df8f49",
       "columns": [
         {
@@ -98,15 +149,32 @@
         }
       ],
       "compressed_bytes_expected": 32828332,
+      "converted_at": "2026-08-04T15:06:46.262823+00:00",
       "expected_rows": 970960,
       "output": "sample_submission_zero.parquet",
-      "status": "archive_pending_conversion",
+      "parquet": {
+        "bytes": 32265749,
+        "row_count": 970960,
+        "schema": [
+          {
+            "name": "msno",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "is_churn",
+            "type": "BIGINT"
+          }
+        ],
+        "sha256": "8f6c4a378bb65f59373800dface60566ba4e4dae655e8a4afa1200cdcaa1d0c8"
+      },
+      "status": "canonical",
       "uncompressed_bytes_expected": 45635134
     },
     "train": {
       "archive": "train.csv.7z",
       "archive_member": "train.csv",
-      "archive_present": true,
+      "archive_present": false,
+      "archive_removed_at": "2026-08-04T14:27:47.471264+00:00",
       "archive_sha256": "e2e7cec3392158ada4e53460ee4da3c7f1c56e80288e38bb173afe945b19b913",
       "columns": [
         {
@@ -119,15 +187,32 @@
         }
       ],
       "compressed_bytes_expected": 33563098,
+      "converted_at": "2026-08-04T14:27:47.463989+00:00",
       "expected_rows": 992931,
       "output": "train.parquet",
-      "status": "archive_pending_conversion",
+      "parquet": {
+        "bytes": 32995706,
+        "row_count": 992931,
+        "schema": [
+          {
+            "name": "msno",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "is_churn",
+            "type": "BIGINT"
+          }
+        ],
+        "sha256": "916d23b666dc14074669fb348f1390012d8577f4da2e99142b7364b93734c37f"
+      },
+      "status": "canonical",
       "uncompressed_bytes_expected": 46667771
     },
     "train_v2": {
       "archive": "train_v2.csv.7z",
       "archive_member": "data/churn_comp_refresh/train_v2.csv",
-      "archive_present": true,
+      "archive_present": false,
+      "archive_removed_at": "2026-08-04T14:28:14.610852+00:00",
       "archive_sha256": "683158156862e2267af20fd279ca9c21a129d4b4c27da9445bdb1a1314387e69",
       "columns": [
         {
@@ -140,15 +225,32 @@
         }
       ],
       "compressed_bytes_expected": 32818991,
+      "converted_at": "2026-08-04T14:28:14.608064+00:00",
       "expected_rows": 970960,
       "output": "train_v2.parquet",
-      "status": "archive_pending_conversion",
+      "parquet": {
+        "bytes": 32265771,
+        "row_count": 970960,
+        "schema": [
+          {
+            "name": "msno",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "is_churn",
+            "type": "BIGINT"
+          }
+        ],
+        "sha256": "9a575310ebcb40b144093f8849fff0d0f98bdf61c8d796c45222841c6010ff21"
+      },
+      "status": "canonical",
       "uncompressed_bytes_expected": 45635134
     },
     "transactions": {
       "archive": "transactions.csv.7z",
       "archive_member": "transactions.csv",
-      "archive_present": true,
+      "archive_present": false,
+      "archive_removed_at": "2026-08-04T14:33:38.267984+00:00",
       "archive_sha256": "ff273f50f8e690c7ec94b05ab2bc34cc54aba3652fb3df981c6dcdaeb76b42f6",
       "columns": [
         {
@@ -189,15 +291,60 @@
         }
       ],
       "compressed_bytes_expected": 707508779,
+      "converted_at": "2026-08-04T14:33:38.176548+00:00",
       "expected_rows": 21547746,
       "output": "transactions.parquet",
-      "status": "archive_pending_conversion",
+      "parquet": {
+        "bytes": 761991716,
+        "row_count": 21547746,
+        "schema": [
+          {
+            "name": "msno",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "payment_method_id",
+            "type": "BIGINT"
+          },
+          {
+            "name": "payment_plan_days",
+            "type": "BIGINT"
+          },
+          {
+            "name": "plan_list_price",
+            "type": "BIGINT"
+          },
+          {
+            "name": "actual_amount_paid",
+            "type": "BIGINT"
+          },
+          {
+            "name": "is_auto_renew",
+            "type": "BIGINT"
+          },
+          {
+            "name": "transaction_date",
+            "type": "BIGINT"
+          },
+          {
+            "name": "membership_expire_date",
+            "type": "BIGINT"
+          },
+          {
+            "name": "is_cancel",
+            "type": "BIGINT"
+          }
+        ],
+        "sha256": "c967057a754316ccd26c0c55c084bf975b850ec495519249e5ad92dc7a6f9ed6"
+      },
+      "status": "canonical",
       "uncompressed_bytes_expected": 1729298376
     },
     "transactions_v2": {
       "archive": "transactions_v2.csv.7z",
       "archive_member": "data/churn_comp_refresh/transactions_v2.csv",
-      "archive_present": true,
+      "archive_present": false,
+      "archive_removed_at": "2026-08-04T14:33:42.125981+00:00",
       "archive_sha256": "78d01c8e90b864793a9c442daef0f307e3295b00a62cede412d733f34b3f3358",
       "columns": [
         {
@@ -238,15 +385,60 @@
         }
       ],
       "compressed_bytes_expected": 48850410,
+      "converted_at": "2026-08-04T14:33:42.116346+00:00",
       "expected_rows": 1431009,
       "output": "transactions_v2.parquet",
-      "status": "archive_pending_conversion",
+      "parquet": {
+        "bytes": 52697951,
+        "row_count": 1431009,
+        "schema": [
+          {
+            "name": "msno",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "payment_method_id",
+            "type": "BIGINT"
+          },
+          {
+            "name": "payment_plan_days",
+            "type": "BIGINT"
+          },
+          {
+            "name": "plan_list_price",
+            "type": "BIGINT"
+          },
+          {
+            "name": "actual_amount_paid",
+            "type": "BIGINT"
+          },
+          {
+            "name": "is_auto_renew",
+            "type": "BIGINT"
+          },
+          {
+            "name": "transaction_date",
+            "type": "BIGINT"
+          },
+          {
+            "name": "membership_expire_date",
+            "type": "BIGINT"
+          },
+          {
+            "name": "is_cancel",
+            "type": "BIGINT"
+          }
+        ],
+        "sha256": "9804935cc2bcfd230c7d11349474aa54d2484dfcc611e3640abf3f5a869eccbb"
+      },
+      "status": "canonical",
       "uncompressed_bytes_expected": 115394513
     },
     "user_logs": {
       "archive": "user_logs.csv.7z",
       "archive_member": "user_logs.csv",
-      "archive_present": true,
+      "archive_present": false,
+      "archive_removed_at": "2026-08-04T15:06:09.574784+00:00",
       "archive_sha256": "2d21a83ddeeaf508ebce4508d0a86a541ce4cec45c054cde8e73ff1f3f58ff35",
       "columns": [
         {
@@ -287,15 +479,60 @@
         }
       ],
       "compressed_bytes_expected": 7136060375,
+      "converted_at": "2026-08-04T15:06:08.861713+00:00",
       "expected_rows": 392106543,
       "output": "user_logs.parquet",
-      "status": "archive_pending_conversion",
+      "parquet": {
+        "bytes": 6602059871,
+        "row_count": 392106543,
+        "schema": [
+          {
+            "name": "msno",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "date",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_25",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_50",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_75",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_985",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_100",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_unq",
+            "type": "BIGINT"
+          },
+          {
+            "name": "total_secs",
+            "type": "DOUBLE"
+          }
+        ],
+        "sha256": "61581fd084ee6a9d464237abcafeef11c9fc35c794a76367979b4b81ebdac491"
+      },
+      "status": "canonical",
       "uncompressed_bytes_expected": 30514081415
     },
     "user_logs_v2": {
       "archive": "user_logs_v2.csv.7z",
       "archive_member": "data/churn_comp_refresh/user_logs_v2.csv",
-      "archive_present": true,
+      "archive_present": false,
+      "archive_removed_at": "2026-08-04T15:06:44.711997+00:00",
       "archive_sha256": "5e7b1d2b6fce3ff0656d088237ce24eb2859fe5ead53d426e5d43ec57c21f472",
       "columns": [
         {
@@ -336,11 +573,55 @@
         }
       ],
       "compressed_bytes_expected": 685951221,
+      "converted_at": "2026-08-04T15:06:44.662185+00:00",
       "expected_rows": 18396362,
       "output": "user_logs_v2.parquet",
-      "status": "archive_pending_conversion",
+      "parquet": {
+        "bytes": 768144309,
+        "row_count": 18396362,
+        "schema": [
+          {
+            "name": "msno",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "date",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_25",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_50",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_75",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_985",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_100",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_unq",
+            "type": "BIGINT"
+          },
+          {
+            "name": "total_secs",
+            "type": "DOUBLE"
+          }
+        ],
+        "sha256": "8ec9eaab1b7d4269214c79767aa3046a8c28fe8ac85adf98a4ac485771d06461"
+      },
+      "status": "canonical",
       "uncompressed_bytes_expected": 1431465728
     }
   },
-  "updated_at": "2026-08-04T14:26:26.462231+00:00"
+  "updated_at": "2026-08-04T15:06:58.015914+00:00"
 }
