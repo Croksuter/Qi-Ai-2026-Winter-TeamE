@@ -10,7 +10,10 @@ wheels/
 .venv
 .groupedtimelineinclude
 .claude
-data/**/*
+/data/
+/artifacts/
+*.duckdb
+*.duckdb.wal
 .DS_Store
 /*.txt
 /*.log

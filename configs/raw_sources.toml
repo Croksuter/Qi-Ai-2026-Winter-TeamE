@@ -1,0 +1,111 @@
+[raw]
+directory = "data/raw"
+lock_manifest = "manifests/raw_sources.lock.json"
+
+[[raw.sources]]
+name = "members_v3"
+archive = "members_v3.csv.7z"
+member = "members_v3.csv"
+output = "members_v3.parquet"
+expected_rows = 6769473
+compressed_bytes = 242308558
+uncompressed_bytes = 427921437
+key_columns = ["msno"]
+unique_key = true
+columns = { msno = "VARCHAR", city = "BIGINT", bd = "BIGINT", gender = "VARCHAR", registered_via = "BIGINT", registration_init_time = "BIGINT" }
+
+[[raw.sources]]
+name = "train"
+archive = "train.csv.7z"
+member = "train.csv"
+output = "train.parquet"
+expected_rows = 992931
+compressed_bytes = 33563098
+uncompressed_bytes = 46667771
+key_columns = ["msno"]
+unique_key = true
+columns = { msno = "VARCHAR", is_churn = "BIGINT" }
+
+[[raw.sources]]
+name = "train_v2"
+archive = "train_v2.csv.7z"
+member = "data/churn_comp_refresh/train_v2.csv"
+output = "train_v2.parquet"
+expected_rows = 970960
+compressed_bytes = 32818991
+uncompressed_bytes = 45635134
+key_columns = ["msno"]
+unique_key = true
+columns = { msno = "VARCHAR", is_churn = "BIGINT" }
+
+[[raw.sources]]
+name = "transactions"
+archive = "transactions.csv.7z"
+member = "transactions.csv"
+output = "transactions.parquet"
+expected_rows = 21547746
+compressed_bytes = 707508779
+uncompressed_bytes = 1729298376
+key_columns = ["msno"]
+unique_key = false
+columns = { msno = "VARCHAR", payment_method_id = "BIGINT", payment_plan_days = "BIGINT", plan_list_price = "BIGINT", actual_amount_paid = "BIGINT", is_auto_renew = "BIGINT", transaction_date = "BIGINT", membership_expire_date = "BIGINT", is_cancel = "BIGINT" }
+
+[[raw.sources]]
+name = "transactions_v2"
+archive = "transactions_v2.csv.7z"
+member = "data/churn_comp_refresh/transactions_v2.csv"
+output = "transactions_v2.parquet"
+expected_rows = 1431009
+compressed_bytes = 48850410
+uncompressed_bytes = 115394513
+key_columns = ["msno"]
+unique_key = false
+columns = { msno = "VARCHAR", payment_method_id = "BIGINT", payment_plan_days = "BIGINT", plan_list_price = "BIGINT", actual_amount_paid = "BIGINT", is_auto_renew = "BIGINT", transaction_date = "BIGINT", membership_expire_date = "BIGINT", is_cancel = "BIGINT" }
+
+[[raw.sources]]
+name = "user_logs"
+archive = "user_logs.csv.7z"
+member = "user_logs.csv"
+output = "user_logs.parquet"
+expected_rows = 392106543
+compressed_bytes = 7136060375
+uncompressed_bytes = 30514081415
+key_columns = ["msno"]
+unique_key = false
+columns = { msno = "VARCHAR", date = "BIGINT", num_25 = "BIGINT", num_50 = "BIGINT", num_75 = "BIGINT", num_985 = "BIGINT", num_100 = "BIGINT", num_unq = "BIGINT", total_secs = "DOUBLE" }
+
+[[raw.sources]]
+name = "user_logs_v2"
+archive = "user_logs_v2.csv.7z"
+member = "data/churn_comp_refresh/user_logs_v2.csv"
+output = "user_logs_v2.parquet"
+expected_rows = 18396362
+compressed_bytes = 685951221
+uncompressed_bytes = 1431465728
+key_columns = ["msno"]
+unique_key = false
+columns = { msno = "VARCHAR", date = "BIGINT", num_25 = "BIGINT", num_50 = "BIGINT", num_75 = "BIGINT", num_985 = "BIGINT", num_100 = "BIGINT", num_unq = "BIGINT", total_secs = "DOUBLE" }
+
+[[raw.sources]]
+name = "sample_submission_zero"
+archive = "sample_submission_zero.csv.7z"
+member = "sample_submission_zero.csv"
+output = "sample_submission_zero.parquet"
+expected_rows = 970960
+compressed_bytes = 32828332
+uncompressed_bytes = 45635134
+key_columns = ["msno"]
+unique_key = true
+columns = { msno = "VARCHAR", is_churn = "BIGINT" }
+
+[[raw.sources]]
+name = "sample_submission_v2"
+archive = "sample_submission_v2.csv.7z"
+member = "data/churn_comp_refresh/sample_submission_v2.csv"
+output = "sample_submission_v2.parquet"
+expected_rows = 907471
+compressed_bytes = 30666957
+uncompressed_bytes = 42651151
+key_columns = ["msno"]
+unique_key = true
+columns = { msno = "VARCHAR", is_churn = "BIGINT" }
