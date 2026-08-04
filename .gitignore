@@ -12,6 +12,7 @@ wheels/
 .claude
 /data/
 /artifacts/
+/manifests/stages/
 *.duckdb
 *.duckdb.wal
 .DS_Store

@@ -149,16 +149,93 @@ def _require_columns(db_path: Path, contracts: dict[str, tuple[str, ...]]) -> No
 def _assert_common_users(db_path: Path, tables: tuple[str, ...], column: str) -> None:
     connection = duckdb.connect(str(db_path), read_only=True)
     try:
+        reference = tables[0]
         counts = {
             table: connection.execute(
                 f"SELECT count(DISTINCT {_ident(column)}) FROM {_ident(table)}"
             ).fetchone()[0]
             for table in tables
         }
+        mismatched = []
+        for table in tables[1:]:
+            has_difference = connection.execute(
+                "SELECT EXISTS ("
+                "SELECT * FROM ("
+                f"(SELECT DISTINCT {_ident(column)} FROM {_ident(reference)} "
+                f"EXCEPT SELECT DISTINCT {_ident(column)} FROM {_ident(table)}) "
+                "UNION ALL "
+                f"(SELECT DISTINCT {_ident(column)} FROM {_ident(table)} "
+                f"EXCEPT SELECT DISTINCT {_ident(column)} FROM {_ident(reference)})"
+                ") AS differences)"
+            ).fetchone()[0]
+            if has_difference:
+                mismatched.append(table)
     finally:
         connection.close()
-    if len(set(counts.values())) != 1:
-        raise PipelineError(f"common-user invariant failed for {column}: {counts}")
+    if len(set(counts.values())) != 1 or mismatched:
+        raise PipelineError(
+            f"common-user invariant failed for {column}: counts={counts}, "
+            f"set_mismatches={mismatched}"
+        )
+
+
+def _filter_mapped_churn_transition(
+    db_path: Path,
+    *,
+    train_v1_table: str,
+    train_v2_table: str,
+    target_tables: tuple[str, ...],
+    v1_churn_value: int,
+    v2_churn_values: tuple[int, ...],
+) -> None:
+    """Filter integer-mapped merge tables using the canonical string train pair."""
+    if not v2_churn_values:
+        raise PipelineError("v2 churn transition values cannot be empty")
+    allowed_v2 = ", ".join(str(int(value)) for value in v2_churn_values)
+    connection = duckdb.connect(str(db_path))
+    transaction_started = False
+    try:
+        existing = _database_objects(connection)
+        required = {train_v1_table, train_v2_table, "user_id_map", *target_tables}
+        missing = sorted(required - existing)
+        if missing:
+            raise PipelineError("missing mapped churn-transition tables: " + ", ".join(missing))
+
+        connection.execute("BEGIN TRANSACTION")
+        transaction_started = True
+        connection.execute(
+            "CREATE OR REPLACE TEMP TABLE eligible_transition_user_ids AS "
+            "SELECT DISTINCT mapping.user_id "
+            f"FROM {_ident(train_v1_table)} AS v1 "
+            f"JOIN {_ident(train_v2_table)} AS v2 USING (msno) "
+            "JOIN user_id_map AS mapping USING (msno) "
+            f"WHERE v1.is_churn = {int(v1_churn_value)} "
+            f"AND v2.is_churn IN ({allowed_v2})"
+        )
+        eligible_count = connection.execute(
+            "SELECT count(*) FROM eligible_transition_user_ids"
+        ).fetchone()[0]
+        if eligible_count == 0:
+            raise PipelineError("mapped churn transition produced no eligible users")
+
+        for table in target_tables:
+            replacement = f"{table}_transition_filtered"
+            connection.execute(
+                f"CREATE OR REPLACE TABLE {_ident(replacement)} AS "
+                f"SELECT target.* FROM {_ident(table)} AS target "
+                "JOIN eligible_transition_user_ids AS eligible "
+                "ON target.msno = eligible.user_id"
+            )
+            connection.execute(f"DROP TABLE {_ident(table)}")
+            connection.execute(f"ALTER TABLE {_ident(replacement)} RENAME TO {_ident(table)}")
+        connection.execute("COMMIT")
+        transaction_started = False
+    except Exception:
+        if transaction_started:
+            connection.execute("ROLLBACK")
+        raise
+    finally:
+        connection.close()
 
 
 def _table_metadata(connection: duckdb.DuckDBPyConnection, table: str) -> dict[str, Any]:
@@ -328,27 +405,31 @@ def _run_merge(config: PipelineConfig) -> None:
         drop_source_tables=False,
     )
     _require_tables(config.work_db, MERGE_TABLES)
-    legacy.filter_common_msno(
-        db_path=str(config.work_db), target_tables=list(MERGE_TABLES), id_col="msno"
-    )
-    train_v1, train_v2 = config.version_pairs["train"]
-    legacy.filter_by_churn_transition(
-        db_path=str(config.work_db),
-        train_v1_table=train_v1,
-        train_v2_table=train_v2,
-        target_tables=list(MERGE_TABLES),
-        v1_churn_value=0,
-        v2_churn_values=[0, 1],
-    )
-    _require_tables(config.work_db, MERGE_TABLES)
-    _require_columns(config.work_db, {table: ("msno",) for table in MERGE_TABLES})
-    _assert_common_users(config.work_db, MERGE_TABLES, "msno")
 
+    # Build the stable ID domain from the full unfiltered raw union. The legacy
+    # research artifacts use this 7.3M-user domain, so filtering first would
+    # silently renumber the retained cohort and break fingerprint comparison.
     legacy.create_user_id_mapping(
         db_path=str(config.work_db),
         target_tables=list(MERGE_TABLES),
         mapping_table_name="user_id_map",
     )
+    legacy.filter_common_msno(
+        db_path=str(config.work_db), target_tables=list(MERGE_TABLES), id_col="msno"
+    )
+    train_v1, train_v2 = config.version_pairs["train"]
+    _filter_mapped_churn_transition(
+        config.work_db,
+        train_v1_table=train_v1,
+        train_v2_table=train_v2,
+        target_tables=MERGE_TABLES,
+        v1_churn_value=0,
+        v2_churn_values=(0, 1),
+    )
+    _require_tables(config.work_db, MERGE_TABLES)
+    _require_columns(config.work_db, {table: ("msno",) for table in MERGE_TABLES})
+    _assert_common_users(config.work_db, MERGE_TABLES, "msno")
+
     legacy.convert_gender_to_int(db_path=str(config.work_db), table_name="members_merge")
     legacy.convert_date_fields(db_path=str(config.work_db), target_tables=list(MERGE_TABLES))
     legacy.rename_msno_to_user_id(db_path=str(config.work_db), target_tables=list(MERGE_TABLES))

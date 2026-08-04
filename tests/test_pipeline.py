@@ -6,6 +6,8 @@ import pytest
 from kkbox.config import PipelineConfig
 from kkbox.pipeline import (
     PipelineError,
+    _assert_common_users,
+    _filter_mapped_churn_transition,
     _final_statistics,
     _require_tables,
     _table_metadata,
@@ -76,6 +78,73 @@ def test_missing_or_empty_stage_table_is_fatal(tmp_path: Path) -> None:
         _require_tables(db_path, ("missing_table",))
     with pytest.raises(PipelineError, match="are empty"):
         _require_tables(db_path, ("empty_table",))
+
+
+def test_common_user_invariant_compares_sets_not_only_counts(tmp_path: Path) -> None:
+    db_path = tmp_path / "work.duckdb"
+    connection = duckdb.connect(str(db_path))
+    connection.execute("CREATE TABLE first AS SELECT * FROM (VALUES (1), (2)) t(user_id)")
+    connection.execute("CREATE TABLE second AS SELECT * FROM (VALUES (1), (3)) t(user_id)")
+    connection.close()
+
+    with pytest.raises(PipelineError, match=r"set_mismatches=\['second'\]"):
+        _assert_common_users(db_path, ("first", "second"), "user_id")
+
+
+def test_mapped_churn_transition_preserves_full_mapping_domain(tmp_path: Path) -> None:
+    db_path = tmp_path / "work.duckdb"
+    connection = duckdb.connect(str(db_path))
+    connection.execute(
+        "CREATE TABLE raw_train_v1 AS SELECT * FROM "
+        "(VALUES ('a', 0), ('b', 1), ('c', 0)) t(msno, is_churn)"
+    )
+    connection.execute(
+        "CREATE TABLE raw_train_v2 AS SELECT * FROM "
+        "(VALUES ('a', 1), ('b', 0), ('c', 2)) t(msno, is_churn)"
+    )
+    connection.execute(
+        "CREATE TABLE user_id_map AS SELECT * FROM "
+        "(VALUES ('a', 10), ('b', 20), ('c', 30)) t(msno, user_id)"
+    )
+    for table in ("train_merge", "transactions_merge", "user_logs_merge", "members_merge"):
+        connection.execute(
+            f"CREATE TABLE {table} AS SELECT * FROM (VALUES (10), (20), (30)) t(msno)"
+        )
+    connection.close()
+
+    _filter_mapped_churn_transition(
+        db_path,
+        train_v1_table="raw_train_v1",
+        train_v2_table="raw_train_v2",
+        target_tables=("train_merge", "transactions_merge", "user_logs_merge", "members_merge"),
+        v1_churn_value=0,
+        v2_churn_values=(0, 1),
+    )
+
+    connection = duckdb.connect(str(db_path), read_only=True)
+    try:
+        assert connection.execute("SELECT count(*) FROM user_id_map").fetchone()[0] == 3
+        for table in ("train_merge", "transactions_merge", "user_logs_merge", "members_merge"):
+            assert connection.execute(f"SELECT list(msno) FROM {table}").fetchone()[0] == [10]
+    finally:
+        connection.close()
+
+
+def test_mapped_churn_transition_reports_missing_tables(tmp_path: Path) -> None:
+    db_path = tmp_path / "work.duckdb"
+    connection = duckdb.connect(str(db_path))
+    connection.execute("CREATE TABLE raw_train_v1(msno VARCHAR, is_churn BIGINT)")
+    connection.close()
+
+    with pytest.raises(PipelineError, match="missing mapped churn-transition tables"):
+        _filter_mapped_churn_transition(
+            db_path,
+            train_v1_table="raw_train_v1",
+            train_v2_table="raw_train_v2",
+            target_tables=("train_merge",),
+            v1_churn_value=0,
+            v2_churn_values=(0, 1),
+        )
 
 
 def test_reversed_stage_range_fails_before_execution(tmp_path: Path) -> None:

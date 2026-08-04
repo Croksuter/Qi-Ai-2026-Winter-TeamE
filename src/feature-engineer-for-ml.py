@@ -962,7 +962,7 @@ def validate_ml_features(
 
     검증 항목:
     - 행 수 확인
-    - 컬럼 수 확인 (33개: user_id + is_churn + 31 features)
+    - 컬럼 수 확인 (34개: user_id + is_churn + 32 features)
     - is_churn 분포
     - 각 피처의 NULL 비율
     - 값 범위 확인 (months, hours 정규화 검증)
@@ -979,7 +979,7 @@ def validate_ml_features(
     row_count = con.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()[0]
     cols = [row[0] for row in con.execute(f"DESCRIBE {table_name}").fetchall()]
     logger.info(f"  행 수: {row_count:,}")
-    logger.info(f"  컬럼 수: {len(cols)} (예상: 33)")
+    logger.info(f"  컬럼 수: {len(cols)} (예상: 34)")
 
     # is_churn 분포
     churn_dist = con.execute(f"""

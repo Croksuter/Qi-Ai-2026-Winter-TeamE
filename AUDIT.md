@@ -178,9 +178,13 @@ blockers record the commit and verification that resolved them.
   `raw_train_v1` and `raw_train_v2`.
 - Risk: the legacy function returned after logging a missing table, leaving the intended cohort
   filter unapplied.
-- Resolution: execute the transition filter before ID mapping and use the configured raw train pair;
-  assert common user IDs before and after mapping.
-- Verification: pipeline merge-stage contracts and dedicated reviewer review.
+- Resolution: create the stable full-domain ID mapping before cohort filtering, join the configured
+  raw train pair through `user_id_map`, and apply the transition to the integer merge tables; assert
+  common user sets before and after the final column rename. This supersedes the batch-2 ordering
+  while retaining its stale-table-name fix.
+- Verification: `tests/test_pipeline.py::test_mapped_churn_transition_preserves_full_mapping_domain`,
+  a clean production merge whose five outputs matched the deprecated preprocess Parquets with
+  bidirectional `EXCEPT = 0`, and dedicated batch-3 reviewer approval.
 
 ## KKBOX-AUD-019 — Raw verify rewrote a timestamp-only manifest
 
@@ -194,10 +198,84 @@ blockers record the commit and verification that resolved them.
 ## KKBOX-AUD-020 — Common-user invariant compares counts, not sets
 
 - Severity: Medium
-- Status: open
+- Status: resolved
 - Evidence: `src/kkbox/pipeline.py::_assert_common_users` compares only distinct-user counts.
 - Risk: two tables with equal counts but different user sets could pass a checkpoint invariant.
 - Reproduction: give two required tables different `user_id` values with the same distinct count.
-- Suggested fix: compare every table to a reference with symmetric `EXCEPT` queries.
-- Verification evidence: dedicated batch-2 reviewer finding; current transforms apply the same filters
-  to every target table, so this is not a migration blocker.
+- Resolution: compare every table to a reference with symmetric `EXCEPT` queries in addition to
+  distinct counts.
+- Verification: `tests/test_pipeline.py::test_common_user_invariant_compares_sets_not_only_counts`.
+
+## KKBOX-AUD-021 — Legacy final cohort is not downstream of its documented checkpoints
+
+- Severity: High
+- Status: open
+- Evidence: the deprecated stage documentation says feature engineering consumes the 675,767-user
+  `5. filter 4` cohort, but direct `user_id` anti-joins show that final `ml_features.parquet` contains
+  513 users absent from filter 4 and omits 25,861 filter-4 users. It also contains 510 users absent
+  from `3. filter 2`. All 649,906 users shared by filter-4 train and final feature data have matching
+  `is_churn`, ruling out a simple ID-map mismatch.
+- Risk: the 650,419-row final artifact and its content fingerprint cannot be reproduced from the
+  supplied legacy checkpoints or the documented “negative term” filter alone.
+- Reproduction: anti-join the final feature `user_id` set against each deprecated
+  `members_merge_*.parquet`; independently rebuilding membership periods from filter 4 yields only
+  3,095 negative users, not the documented 25,348-row reduction.
+- Suggested fix: recover the exact feature-generation input/version or the omitted cohort predicate;
+  do not weaken the 650,419-row hard gate or delete deprecated data meanwhile.
+- Verification evidence: full canonical pipeline run stopped at 675,772 rows, and direct DuckDB
+  comparison of all deprecated stage/final Parquets on 2026-08-05.
+
+## KKBOX-AUD-022 — Migration renumbered IDs after cohort filtering
+
+- Severity: High
+- Status: resolved
+- Evidence: the first migration run created a 756,706-row contiguous `user_id_map`, while the legacy
+  mapping contains 7,377,004 rows and IDs 0 through 7,377,003.
+- Risk: user-level content could match by `msno` while every integer ID and every stage fingerprint
+  differed from the research artifacts.
+- Resolution: create and apply the mapping from the complete unfiltered merge-table union, then map
+  the configured v1/v2 churn transition through `user_id_map` before filtering integer merge tables.
+- Verification: `tests/test_pipeline.py::test_mapped_churn_transition_preserves_full_mapping_domain`;
+  the clean production merge created 7,377,004 IDs in range 0 through 7,377,003 with no duplicates
+  or conversion loss. All five merge outputs, including the mapping, matched the deprecated
+  preprocess Parquets with bidirectional `EXCEPT = 0`.
+
+## KKBOX-AUD-023 — Transaction window ordering is not a total order
+
+- Severity: Medium
+- Status: open
+- Evidence: `src/main.py:2454-2494` orders sequence windows only by `transaction_date` and
+  `membership_expire_date`; rows tied on both fields can still differ in cancellation, plan, price,
+  amount, renewal, or payment method.
+- Risk: tied rows can receive different predecessor and sequence IDs across execution plans, changing
+  downstream anomaly filters and membership features. The canonical run differs from deprecated
+  checkpoints by 7 users after actual-plan filtering and 5 users after sequence filters.
+- Reproduction: provide one user with two rows sharing transaction and expiry dates but differing in
+  other transaction fields, then vary physical input order.
+- Suggested fix: define and test one complete deterministic transaction sort key across every related
+  window before relying on two-run fingerprints.
+- Verification evidence: source inspection plus canonical/deprecated stage row-count comparison.
+
+## KKBOX-AUD-024 — Legacy feature validator reports 33 columns for a 34-column contract
+
+- Severity: Low
+- Status: resolved
+- Evidence: `src/feature-engineer-for-ml.py::validate_ml_features` logged 33 expected columns while
+  all final artifacts and `configs/pipeline.toml` require 34.
+- Risk: diagnostic output could send later research toward a nonexistent schema mismatch.
+- Resolution: update the validator documentation and log to 34 columns.
+- Verification: production artifact schemas and `configs/pipeline.toml` agree on 34.
+
+## KKBOX-AUD-025 — Runtime stage manifests were eligible for Git tracking
+
+- Severity: Low
+- Status: resolved
+- Evidence: the first failed full run left `manifests/stages/{merge,filters,sequences}.json` as
+  untracked files while `manifests/stages/ingest.json` remained tracked, even though only the
+  canonical raw lock is a tracked data manifest.
+- Risk: machine-local checkpoint hashes could be committed as repository source and become stale.
+- Resolution: remove the existing ingest manifest from the Git index and ignore
+  `/manifests/stages/`; all stage manifests remain regenerated runtime evidence on disk.
+- Verification: `.gitignore:15`; `git ls-files manifests/stages` returns no paths while the runtime
+  manifest files remain present locally. The dedicated reviewer’s initial batch-3 rejection is
+  resolved by the index removal.
