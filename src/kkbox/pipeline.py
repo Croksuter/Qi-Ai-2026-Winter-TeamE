@@ -179,6 +179,45 @@ def _assert_common_users(db_path: Path, tables: tuple[str, ...], column: str) ->
         )
 
 
+def _assert_feature_user_grain(
+    db_path: Path, table: str, reference_table: str = "members_merge"
+) -> None:
+    """Require one feature row for every reference user and no extra users."""
+    connection = duckdb.connect(str(db_path), read_only=True)
+    try:
+        row_count, unique_users, null_users = connection.execute(
+            f"SELECT count(*), count(DISTINCT user_id), "
+            f"count(*) FILTER (WHERE user_id IS NULL) FROM {_ident(table)}"
+        ).fetchone()
+        reference_users = connection.execute(
+            f"SELECT count(DISTINCT user_id) FROM {_ident(reference_table)}"
+        ).fetchone()[0]
+        has_set_difference = connection.execute(
+            "SELECT EXISTS ("
+            "SELECT * FROM ("
+            f"(SELECT DISTINCT user_id FROM {_ident(reference_table)} "
+            f"EXCEPT SELECT DISTINCT user_id FROM {_ident(table)}) "
+            "UNION ALL "
+            f"(SELECT DISTINCT user_id FROM {_ident(table)} "
+            f"EXCEPT SELECT DISTINCT user_id FROM {_ident(reference_table)})"
+            ") AS differences)"
+        ).fetchone()[0]
+    finally:
+        connection.close()
+
+    if (
+        null_users
+        or row_count != unique_users
+        or unique_users != reference_users
+        or has_set_difference
+    ):
+        raise PipelineError(
+            f"feature user grain failed for {table}: rows={row_count}, "
+            f"unique_users={unique_users}, null_users={null_users}, "
+            f"reference_users={reference_users}, set_difference={has_set_difference}"
+        )
+
+
 def _filter_mapped_churn_transition(
     db_path: Path,
     *,
@@ -593,17 +632,19 @@ def _run_features(config: PipelineConfig) -> None:
     )
     _require_tables(config.work_db, (*MERGE_TABLES, "transactions_seq"))
     calls = (
-        (feature.create_user_last_txn, "user_last_txn"),
-        (feature.create_user_membership_history, "user_membership_history"),
-        (feature.create_user_logs_filtered, "user_logs_filtered"),
-        (feature.create_user_logs_features, "user_logs_features"),
-        (feature.create_transactions_features, "transactions_features"),
-        (feature.create_members_features, "members_features"),
-        (feature.create_ml_features, "ml_features"),
+        (feature.create_user_last_txn, "user_last_txn", True),
+        (feature.create_user_membership_history, "user_membership_history", True),
+        (feature.create_user_logs_filtered, "user_logs_filtered", False),
+        (feature.create_user_logs_features, "user_logs_features", True),
+        (feature.create_transactions_features, "transactions_features", True),
+        (feature.create_members_features, "members_features", True),
+        (feature.create_ml_features, "ml_features", True),
     )
-    for function, output_table in calls:
+    for function, output_table, has_user_grain in calls:
         function(db_path=str(config.work_db), dry_run=False)
         _require_tables(config.work_db, (output_table,))
+        if has_user_grain:
+            _assert_feature_user_grain(config.work_db, output_table)
     feature.validate_ml_features(db_path=str(config.work_db), table_name="ml_features")
 
     connection = duckdb.connect(str(config.work_db))

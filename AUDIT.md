@@ -419,3 +419,174 @@ blockers record the commit and verification that resolved them.
   executable statement.
 - Verification: `tests/test_pipeline.py::test_legacy_script_direct_execution_is_blocked` invokes both
   scripts with `python -S`, still receives the intended migration guidance, and creates no data.
+
+## KKBOX-AUD-033 — Cancel transactions truncated or inverted the listening observation window
+
+- Severity: High
+- Status: resolved
+- Evidence: `src/feature-engineer-for-ml.py:210`; the prior query always used the selected `p_tx`
+  transaction date as `log_start_date`, although the transaction and member feature functions
+  already treat a cancel `p_tx` as a reversal and read plan data from `pp_tx`.
+- Risk: 11,510 users received a zero-day membership period and 3,139 received a negative period.
+  The filter omitted 146,184 otherwise eligible log rows from 13,872 users, directly corrupting all
+  22 listening features.
+- Reproduction: join `user_last_txn` to its `pp_tx`; for cancel rows compare
+  `last_expire_date - p_tx.transaction_date` with
+  `last_expire_date - pp_tx.transaction_date` and recount the log window.
+- Resolution: use `pp_tx.transaction_date` for both `membership_period` and `log_start_date` when
+  `p_tx.is_cancel = 1`, falling back to `p_tx` only when no previous transaction exists.
+- Verification: `tests/test_ml_features.py::test_cancel_uses_previous_valid_transaction_for_log_window`;
+  the production feature rerun increased `user_logs_filtered` from 10,095,376 to 10,241,560 rows,
+  removed every negative membership period, and left one legitimate zero-day period.
+
+## KKBOX-AUD-034 — DuckDB weekday numbering was interpreted as Monday-based
+
+- Severity: High
+- Status: resolved
+- Evidence: `src/feature-engineer-for-ml.py:569` previously used
+  `DAYOFWEEK(date) BETWEEN 2 AND 6`; DuckDB numbers Sunday as 0, Monday as 1, and Saturday as 6.
+- Risk: `week_day_ratio` measured Tuesday through Saturday instead of the documented Monday through
+  Friday. On the production cohort, 535,472 users changed, with mean absolute difference 0.1417 and
+  maximum difference 1.0.
+- Reproduction: evaluate `DAYOFWEEK` for one Sunday, Monday, and Saturday, then compare the current
+  ratio with an independently aggregated Monday-through-Friday ratio.
+- Resolution: use `DAYOFWEEK(date) BETWEEN 1 AND 5`.
+- Verification: `tests/test_ml_features.py::test_log_features_use_duckdb_weekdays_and_expiration_aligned_weeks`;
+  the production output has zero users differing from an independent corrected aggregation.
+
+## KKBOX-AUD-035 — End-exclusive dates produced six/eight-day weeks and an unbounded max ratio
+
+- Severity: High
+- Status: resolved
+- Evidence: `src/feature-engineer-for-ml.py:586`, `src/feature-engineer-for-ml.py:603`, and
+  `src/feature-engineer-for-ml.py:651`. Since logs satisfy `date < log_end_date`,
+  `days_before_expire = 0` never occurs; the former `[0, 6]` and `< 7` windows covered only six
+  days, while the former first-week comparison included eight boundary dates. The numerator used an
+  expiry-relative interval but the denominator used calendar weeks.
+- Risk: day 7 was omitted for 332,066 users, the first-week boundary was overcounted for 327,323,
+  and 42,471 users had `max_ratio > 1` with a maximum near 2.0.
+- Resolution: use `[1, 7]`, `[8, 14]`, `[15, 21]`, and `[22, 28]`; make the first-week predicate
+  strict; aggregate max and standard-deviation weeks with
+  `FLOOR((days_before_expire - 1) / 7)`; cap floating-point roundoff at 1.0.
+- Verification: `tests/test_ml_features.py::test_log_features_use_duckdb_weekdays_and_expiration_aligned_weeks`;
+  production validation reports no ratio outside `[0, 1]`, with `max_ratio` spanning exactly 0 to 1.
+
+## KKBOX-AUD-036 — ML validation logged problems without enforcing the feature contract
+
+- Severity: High
+- Status: resolved
+- Evidence: `src/feature-engineer-for-ml.py:1068` previously logged the column count, eight selected
+  NULL ratios, and a few min/max values but never raised. The pipeline checked only aggregate row,
+  column, user, and NULL counts.
+- Risk: wrong weekdays, negative periods, out-of-range ratios, duplicate users, an altered schema,
+  or NaN/Inf values could be exported as canonical features.
+- Resolution: require the exact ordered 34-column schema, one row per user, no NULL or non-finite
+  values, binary domains, nonnegative duration/count features, and bounded ratios. Pipeline
+  orchestration now enforces the full reference user set after each per-user feature table via
+  `src/kkbox/pipeline.py:182`. Two invalid negative registration durations are clipped to zero at
+  `src/feature-engineer-for-ml.py:858`.
+- Verification: all four direct tests in `tests/test_ml_features.py`; the production validator passes
+  677,903 rows, 34 columns, 677,903 unique users, no NULLs, valid domains, and finite values, then the
+  separate unchanged 650,419-row provenance gate fails closed as intended.
+
+## KKBOX-AUD-037 — Feature documents described stale counts, NULL controls, and SQL formulas
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the code and documents variously claimed 21 or 22 log features, 7 or 8 transaction
+  features, and 30, 31, or 32 total features. `src/feature-formulas.md` documented nonexistent
+  `fill_nan` and `default_value` parameters and repeated the incorrect weekday and week boundaries.
+- Risk: follow-up research could reintroduce fixed SQL or build a 32/33-column model input against
+  the enforced 34-column artifact.
+- Resolution: synchronize `src/feature-formulas.md`, `src/feature-engineer-plan-for-ml.md`, and the
+  implementation comments with 22 log + 8 transaction + 2 member features, zero-fill behavior, the
+  cancel-aware start transaction, and expiry-aligned week formulas.
+- Verification: repository search finds no remaining executable or current-document occurrence of
+  the old weekday or week-boundary predicates; final SQL and validator agree on 34 columns.
+
+## KKBOX-AUD-038 — Cancel payment method semantics remain inconsistent with other plan fields
+
+- Severity: Medium
+- Status: open
+- Evidence: `src/feature-engineer-for-ml.py:789`; for cancel `p_tx` rows, payment plan and auto-renew
+  use `pp_tx`, while `payment_method_id` still uses the cancel `p_tx` as documented historically.
+  The two payment methods differ for 138 production users.
+- Risk: one feature may describe the cancellation record while adjacent features describe the last
+  valid subscription plan, creating a mixed semantic row.
+- Suggested fix: decide whether `payment_method_id` means last event method or last valid plan method;
+  rename it or switch it to `pp_tx` accordingly, then add a focused contract test.
+- Verification required: compare model behavior and legacy expectations under both definitions. No
+  silent semantic change was made in this correctness batch.
+
+## KKBOX-AUD-039 — Feature as-of period and cohort transition remain hard-coded research policy
+
+- Severity: Medium
+- Status: open
+- Evidence: `src/kkbox/pipeline.py:465` fixes the prior label to `v1.is_churn = 0`,
+  `src/kkbox/pipeline.py:528` fixes the transaction cutoff to 2017-03-31, and
+  `src/main.py::add_march_2017_last_txn_info` fixes the expiry cohort to March 2017.
+- Risk: shifting this pipeline to another train/validation period can leak post-cutoff data or train
+  on a silently selected population. The current model population is conditional on prior-period
+  non-churn rather than the full churn population.
+- Suggested fix: move as-of date, expiry interval, and prior-label cohort policy into a versioned ML
+  experiment contract; enforce raw maximum dates and generate train/validation windows from it.
+- Verification required: time-based split tests proving every feature row uses only data available at
+  its declared prediction timestamp.
+
+## KKBOX-AUD-040 — Short memberships make first and last seven-day windows overlap
+
+- Severity: Low
+- Status: open
+- Evidence: after cancel-window correction, 6,591 users have a positive membership period shorter
+  than 14 days and 4,270 of them have listening logs. Their first and last seven-day windows cannot
+  be disjoint; one additional user has a zero-day period.
+- Risk: `log_acc` double-counts overlapping listening hours and tends toward 0.5 for very short
+  memberships, which may encode plan length more strongly than behavioral acceleration.
+- Suggested fix: define a short-plan policy before changing the 34-column contract: accept overlap,
+  scale window length to half the period, or add an insufficient-history indicator.
+- Verification required: compare feature distribution and validation performance by plan duration.
+
+## KKBOX-AUD-041 — New ML regression tests were not yet part of the Git patch
+
+- Severity: Medium
+- Status: resolved
+- Evidence: dedicated reviewer inspection found `tests/test_ml_features.py:1` as an untracked file,
+  so a commit assembled only from the visible tracked diff could omit all new regression coverage.
+- Risk: the SQL and contract changes could be committed without their executable evidence, allowing
+  the cancel-window, weekday, week-boundary, or validation regressions to return unnoticed.
+- Reproduction: inspect `git status --short` before staging the file; it was reported with `??`.
+- Resolution: stage `tests/test_ml_features.py` explicitly before assembling the final migration
+  commit, and keep it in the reviewed file set.
+- Verification: `git diff main --name-status` reports the file as added, and the full test suite runs
+  the new ML feature tests from that path.
+
+## KKBOX-AUD-042 — ML implementation plan retained the pre-fix cancel-window SQL
+
+- Severity: Medium
+- Status: resolved
+- Evidence: dedicated reviewer inspection of `src/feature-engineer-plan-for-ml.md:56` found that its
+  `user_last_txn` example still derived both dates directly from `p_tx` and omitted the `pp_tx` join.
+- Risk: a later implementation based on the plan would recreate KKBOX-AUD-033 even though the live
+  code and formula reference had already been corrected.
+- Reproduction: compare the documented `CREATE TABLE user_last_txn` query with
+  `src/feature-engineer-for-ml.py::create_user_last_txn` for a cancel transaction.
+- Resolution: add the previous-transaction join and the same cancel-aware `CASE` expressions used by
+  the implementation for `membership_period` and `log_start_date`.
+- Verification: the plan example now selects the previous valid transaction for cancels and retains
+  the current transaction only as a documented fallback.
+
+## KKBOX-AUD-043 — ML validator tests covered only the ratio upper bound
+
+- Severity: Low
+- Status: resolved
+- Evidence: dedicated reviewer inspection found the first version of
+  `tests/test_ml_features.py:205` exercised `max_ratio > 1` but not the validator's schema, NULL,
+  non-finite, binary-domain, or nonnegative branches.
+- Risk: an SQL typo in an untested branch could make the fail-closed contract appear comprehensive
+  while accepting malformed model input.
+- Reproduction: mutate one otherwise valid 34-column fixture for each contract branch and invoke
+  `validate_ml_features`.
+- Resolution: parameterize direct failures for a missing column, NULL, NaN, invalid binary value,
+  negative duration, and out-of-range ratio.
+- Verification: `tests/test_ml_features.py::test_ml_feature_validator_rejects_contract_violations`
+  covers all six cases and confirms that each raises `FeatureValidationError`.

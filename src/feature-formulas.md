@@ -15,14 +15,15 @@ pp_tx_id = members_merge.pp_tx_id  (이전 트랜잭션 ID, NULL 가능)
 
 # 계산 변수
 p_tx = transactions_seq WHERE sequence_id = p_tx_id  (마지막 트랜잭션)
-membership_period = last_expire_date - p_tx.transaction_date
+effective_start_tx = p_tx.is_cancel = 1이면 pp_tx, 아니면 p_tx
+membership_period = last_expire_date - effective_start_tx.transaction_date
 days_before_expire = last_expire_date - log_date
 gap_days = date - LAG(date)  (연속 로그 날짜 간 간격)
 ```
 
 ---
 
-## 1. User Logs Features (21개)
+## 1. User Logs Features (22개)
 
 ### 1.1 기본 평균 (7개)
 
@@ -68,9 +69,9 @@ gap_days = date - LAG(date)  (연속 로그 날짜 간 간격)
 |---------|---------|
 | `log_acc` | last_week_hours / (first_week_hours + last_week_hours) |
 
-- `first_week_hours` = 멤버십 시작 첫 7일 청취시간 (days_before_expire >= membership_period - 7)
-- `last_week_hours` = 만료 전 마지막 7일 청취시간 (days_before_expire < 7)
-- **분모 = 0**: fill_nan=True → NULL, fill_nan=False → default_value
+- `first_week_hours` = 멤버십 시작 첫 7일 청취시간 (`days_before_expire > membership_period - 7`)
+- `last_week_hours` = 만료 전 마지막 7일 청취시간 (`days_before_expire BETWEEN 1 AND 7`)
+- 분모가 0이면 최종 feature는 0으로 채운다.
 
 ### 1.6 최대 대비 비율 (1개)
 
@@ -78,7 +79,7 @@ gap_days = date - LAG(date)  (연속 로그 날짜 간 간격)
 |---------|---------|
 | `max_ratio` | last_week_hours / max(week_hours_w) |
 
-- `max(week_hours_w)` = 전체 기간 중 주별 최대 청취시간
+- `max(week_hours_w)` = 만료일에 정렬한 7일 bucket 중 최대 청취시간
 - `last_week_hours` = 만료 전 마지막 7일 청취시간
 
 ### 1.7 주간 표준편차 (1개)
@@ -87,16 +88,16 @@ gap_days = date - LAG(date)  (연속 로그 날짜 간 간격)
 |---------|---------|
 | `log_std` | stddev(week_hours_w) |
 
-- `week_hours_w` = 각 주별 총 청취시간
+- `week_hours_w` = `FLOOR((days_before_expire - 1) / 7)`로 묶은 각 7일 구간의 총 청취시간
 
 ### 1.8 만료 전 주별 청취량 (4개)
 
 | Feature | Formula |
 |---------|---------|
-| `week_1` | ∑(total_hours) where days_before_expire ∈ [0, 6] |
-| `week_2` | ∑(total_hours) where days_before_expire ∈ [7, 13] |
-| `week_3` | ∑(total_hours) where days_before_expire ∈ [14, 20] |
-| `week_4` | ∑(total_hours) where days_before_expire ∈ [21, 27] |
+| `week_1` | ∑(total_hours) where days_before_expire ∈ [1, 7] |
+| `week_2` | ∑(total_hours) where days_before_expire ∈ [8, 14] |
+| `week_3` | ∑(total_hours) where days_before_expire ∈ [15, 21] |
+| `week_4` | ∑(total_hours) where days_before_expire ∈ [22, 28] |
 
 ### 1.9 청취 비율 (2개)
 
@@ -107,16 +108,17 @@ gap_days = date - LAG(date)  (연속 로그 날짜 간 간격)
 
 ---
 
-## 2. Transactions Features (7개)
+## 2. Transactions Features (8개)
 
 | Feature | Formula |
 |---------|---------|
 | `payment_plan_months` | 가장 최근 non-cancel 트랜잭션의 payment_plan_days / 30 |
 | `last_is_cancel` | p_tx의 is_cancel (0 또는 1) |
+| `last_is_auto_renew` | p_tx가 cancel이면 pp_tx, 아니면 p_tx의 is_auto_renew |
 | `payment_method_id` | p_tx의 payment_method_id |
-| `membership_months` | (last_seq의 seq_end_date - seq_start_date) / 30 |
-| `tx_seq_length` | COUNT(*) where sequence_group_id = last_seq_id |
-| `cancel_exist` | MAX(is_cancel) where sequence_group_id = last_seq_id |
+| `membership_months` | p_tx 이전 last_seq의 max(expire_date) - min(transaction_date), 이후 / 30 |
+| `tx_seq_length` | p_tx 이전 last_seq 트랜잭션 수 |
+| `cancel_exist` | p_tx 이전 last_seq에 cancel이 있으면 1 |
 | `had_churn` | 1 if last_seq_id > 0 else 0 |
 
 ### 상세 설명
@@ -134,12 +136,13 @@ gap_days = date - LAG(date)  (연속 로그 날짜 간 간격)
 
 | Feature | Formula |
 |---------|---------|
-| `registration_dur` | (last_expire_date - registration_init_time) / 30 |
+| `registration_dur` | max((last_expire_date - registration_init_time) / 30, 0) |
 | `actual_plan_months` | p_tx가 non-cancel → (p_tx.membership_expire_date - p_tx.transaction_date) / 30<br>p_tx가 cancel → (p_tx.membership_expire_date - pp_tx.transaction_date) / 30 |
 
 ### 상세 설명
 
-- **registration_dur**: last_expire_date로부터 registration_init_time까지의 개월 수 (일수/30)
+- **registration_dur**: last_expire_date로부터 registration_init_time까지의 개월 수 (일수/30),
+  원본 날짜 역전은 0으로 하한 처리
 - **actual_plan_months**: 실제 멤버십 기간 (개월 단위)
   - p_tx가 non-cancel인 경우: (membership_expire_date - transaction_date) / 30
   - p_tx가 cancel인 경우: (p_tx.membership_expire_date - pp_tx.transaction_date) / 30
@@ -148,45 +151,10 @@ gap_days = date - LAG(date)  (연속 로그 날짜 간 간격)
 
 ## NULL/NaN 처리
 
-### 파라미터
-
-| 파라미터 | 타입 | 기본값 | 설명 |
-|----------|------|--------|------|
-| `fill_nan` | bool | `True` | True면 NULL 유지, False면 default_value로 채움 |
-| `default_value` | float | `-1` | fill_nan=False일 때 사용할 기본값 |
-
-### 동작 방식
-
-| fill_nan | 동작 |
-|----------|------|
-| `True` (기본) | 분모가 0 또는 데이터 없음 → **NULL (NaN)** 유지 |
-| `False` | 분모가 0 또는 데이터 없음 → **default_value** 로 채움 |
-
-### 사용 예시
-
-```python
-# 기본: NULL 유지
-create_user_logs_features(fill_nan=True)
-
-# NULL을 -1로 채움 (기본값)
-create_user_logs_features(fill_nan=False, default_value=-1)
-
-# NULL을 0으로 채움
-create_user_logs_features(fill_nan=False, default_value=0)
-```
-
-### NULL이 발생하는 경우
-
-| 피처 | NULL 발생 조건 |
-|------|----------------|
-| `num_*_avg`, `total_hours_avg` | membership_period = 0 또는 로그 없음 |
-| `log_term_*` | 로그가 1개 이하 |
-| `log_days_ratio` | membership_period = 0 또는 로그 없음 |
-| `week_day_ratio` | 해당 주 total_hours = 0 |
-| `log_acc` | first_week + last_week = 0 |
-| `max_ratio` | max_week_hours = 0 |
-| `num_25_ratio`, `num_100_ratio` | 총 재생 수 = 0 |
-| `week_1` ~ `week_4` | 해당 기간 로그 없음 |
+- 로그 집계값과 비율은 데이터가 없거나 분모가 0이면 최종 SELECT에서 0으로 채운다.
+- 로그가 없는 사용자의 `log_term_*`은 전체 `membership_period / 30`을 사용한다.
+- 최종 `ml_features`는 NULL과 NaN/Inf를 허용하지 않는다.
+- `fill_nan`과 `default_value` 파라미터는 현재 구현에 존재하지 않는다.
 
 ---
 
@@ -203,6 +171,6 @@ create_user_logs_features(fill_nan=False, default_value=0)
 | User Logs - 표준편차 | 1 | log_std |
 | User Logs - 주별 청취 | 4 | week_1, week_2, week_3, week_4 |
 | User Logs - 청취 비율 | 2 | num_25_ratio, num_100_ratio |
-| Transactions | 7 | payment_plan_months, last_is_cancel, payment_method_id, membership_months, tx_seq_length, cancel_exist, had_churn |
+| Transactions | 8 | payment_plan_months, last_is_cancel, last_is_auto_renew, payment_method_id, membership_months, tx_seq_length, cancel_exist, had_churn |
 | Members | 2 | registration_dur, actual_plan_months |
-| **총계** | **30** | (타겟 is_churn 제외) |
+| **총계** | **32** | (타겟 is_churn 제외) |
