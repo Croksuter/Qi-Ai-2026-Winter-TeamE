@@ -235,7 +235,12 @@ blockers record the commit and verification that resolved them.
   677,903 unique users, and no NULLs, then fails the unchanged row-count gate. The 2026-04-06
   `ml_features(renew)_filter_15.parquet` reuses exactly the older 650,419-user cohort but differs in
   all 650,419 full feature rows, confirming a later feature recalculation on the same unavailable
-  cohort rather than provenance from the preserved checkpoints.
+  cohort rather than provenance from the preserved checkpoints. AST inspection of commits `5a388d6`
+  and `c2c5918` shows the same active filter function set and order; the intervening Git diff changes
+  checkpoint exports but no filter implementation. The missing provenance is therefore an untracked
+  in-place DuckDB state or manual operation, not a recoverable predicate in repository history. The
+  failed gate leaves `data/processed/ml_features.parquet` and `manifests/stages/features.json` absent,
+  so `kkbox pipeline verify` also fails closed instead of blessing the 677,903-row candidate.
 
 ## KKBOX-AUD-022 — Migration renumbered IDs after cohort filtering
 
