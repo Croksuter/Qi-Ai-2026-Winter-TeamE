@@ -23,7 +23,10 @@ class RawDataError(RuntimeError):
 
 
 _CSV_MENTION = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z0-9_]+\.csv)(?![A-Za-z0-9_])")
-_DOCUMENTED_REPLACEMENTS = {"members.csv": "members_v3.csv"}
+_DOCUMENTED_REPLACEMENTS = {
+    "member.csv": "members_v3.csv",
+    "members.csv": "members_v3.csv",
+}
 
 
 def validate_raw_documentation(config: RawConfig) -> dict[str, Any]:

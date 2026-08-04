@@ -146,3 +146,14 @@ blockers record the commit and verification that resolved them.
 - Resolution: calculated and committed all nine supplied archive SHA-256 values; inventory rejects
   missing as well as mismatched locks.
 - Verification: `shasum -a 256` over all nine archives and `tests/test_raw_transaction.py`.
+
+## KKBOX-AUD-017 — Raw documentation uses singular `member.csv`
+
+- Severity: Low
+- Status: resolved
+- Evidence: `data/raw/DATA.md:72` says `member.csv`, while its own headings at lines 63 and 73
+  identify `members.csv` and the canonical replacement `members_v3.csv`.
+- Risk: strict documentation matching blocked inventory despite all nine source members matching.
+- Resolution: treat the verified singular spelling as legacy wording only when `members_v3.csv` is
+  also documented; it never becomes a configured input.
+- Verification: `tests/test_raw_documentation.py` and successful `kkbox raw inventory`.
