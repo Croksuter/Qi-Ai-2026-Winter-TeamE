@@ -67,6 +67,14 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# Window functions must not depend on DuckDB's physical scan order. Rows that
+# still tie on every field below are exact transaction duplicates, so swapping
+# them cannot change the resulting content multiset.
+TRANSACTION_ORDER_BY = (
+    "transaction_date, membership_expire_date, is_cancel, is_auto_renew, "
+    "payment_method_id, payment_plan_days, plan_list_price, actual_amount_paid"
+)
+
 
 # ============================================================================
 # KKBox 도메인 특화 함수
@@ -2451,15 +2459,15 @@ def create_transactions_seq(
                 *,
                 ROW_NUMBER() OVER (
                     PARTITION BY user_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS row_num,
                 LAG(transaction_date) OVER (
                     PARTITION BY user_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_txn_date,
                 LAG(membership_expire_date) OVER (
                     PARTITION BY user_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_expire_date
             FROM {source_table}
         ),
@@ -2480,7 +2488,7 @@ def create_transactions_seq(
                 *,
                 SUM(is_new_group) OVER (
                     PARTITION BY user_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                     ROWS UNBOUNDED PRECEDING
                 ) - 1 AS sequence_group_id
             FROM with_gap
@@ -2491,7 +2499,7 @@ def create_transactions_seq(
                 *,
                 ROW_NUMBER() OVER (
                     PARTITION BY user_id, sequence_group_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) - 1 AS sequence_id
             FROM with_group
         ),
@@ -2526,7 +2534,7 @@ def create_transactions_seq(
                 ) AS max_group_for_user,
                 LEAD(transaction_date) OVER (
                     PARTITION BY user_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS next_txn_date
             FROM with_terms
         ),
@@ -2606,7 +2614,7 @@ def create_transactions_seq(
                     HAVING COUNT(DISTINCT sequence_group_id) >= 2
                     LIMIT 1
                 )
-                ORDER BY transaction_date
+                ORDER BY {TRANSACTION_ORDER_BY}
                 LIMIT {num_samples}
             """).fetchdf()
             logger.info(f"샘플 데이터 (시퀀스 그룹 2개 이상 유저, 상위 {num_samples}개):\n{sample.to_string()}")
@@ -2621,7 +2629,7 @@ def create_transactions_seq(
     con.execute(f"""
         CREATE OR REPLACE TABLE {target_table} AS
         {sequence_query}
-        ORDER BY user_id, transaction_date, membership_expire_date;
+        ORDER BY user_id, {TRANSACTION_ORDER_BY};
     """)
 
     # 결과 통계
@@ -2653,7 +2661,7 @@ def create_transactions_seq(
                 HAVING COUNT(DISTINCT sequence_group_id) >= 2
                 LIMIT 1
             )
-            ORDER BY transaction_date
+            ORDER BY {TRANSACTION_ORDER_BY}
             LIMIT {num_samples}
         """).fetchdf()
         logger.info(f"샘플 데이터 (시퀀스 그룹 2개 이상 유저, 상위 {num_samples}개):\n{sample.to_string()}")
@@ -2725,7 +2733,7 @@ def add_actual_plan_days(
                     *,
                     LAG(membership_expire_date) OVER (
                         PARTITION BY user_id
-                        ORDER BY transaction_date, membership_expire_date
+                        ORDER BY {TRANSACTION_ORDER_BY}
                     ) AS prev_expire_date
                 FROM {seq_table}
             )
@@ -2789,7 +2797,7 @@ def add_actual_plan_days(
                 *,
                 LAG(membership_expire_date) OVER (
                     PARTITION BY user_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_expire_date
             FROM {seq_table}
         )
@@ -2833,7 +2841,7 @@ def add_actual_plan_days(
             is_churn,
             actual_plan_days
         FROM {seq_table}_temp
-        ORDER BY user_id, transaction_date, membership_expire_date;
+        ORDER BY user_id, {TRANSACTION_ORDER_BY};
     """)
 
     # 임시 테이블 삭제
@@ -4326,7 +4334,7 @@ def analyze_cancel_expire_before_prev_transaction(
                 *,
                 LAG(transaction_date) OVER (
                     PARTITION BY user_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_transaction_date
             FROM {seq_table}
         )
@@ -4358,7 +4366,7 @@ def analyze_cancel_expire_before_prev_transaction(
                 *,
                 LAG(transaction_date) OVER (
                     PARTITION BY user_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_transaction_date
             FROM {seq_table}
         ),
@@ -4388,7 +4396,7 @@ def analyze_cancel_expire_before_prev_transaction(
                 *,
                 LAG(transaction_date) OVER (
                     PARTITION BY user_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_transaction_date
             FROM {seq_table}
         ),
@@ -4442,7 +4450,7 @@ def analyze_cancel_expire_before_prev_transaction(
                 *,
                 LAG(transaction_date) OVER (
                     PARTITION BY user_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_transaction_date
             FROM {seq_table}
         ),
@@ -4482,7 +4490,7 @@ def analyze_cancel_expire_before_prev_transaction(
                     *,
                     LAG(transaction_date) OVER (
                         PARTITION BY user_id
-                        ORDER BY transaction_date, membership_expire_date
+                        ORDER BY {TRANSACTION_ORDER_BY}
                     ) AS prev_transaction_date
                 FROM {seq_table}
             )
@@ -4543,7 +4551,7 @@ def analyze_cancel_expire_before_prev_transaction(
                 *,
                 LAG(transaction_date) OVER (
                     PARTITION BY user_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_transaction_date
             FROM {seq_table}
         )
@@ -4636,7 +4644,7 @@ def exclude_cancel_expire_before_prev_transaction_users(
                 is_cancel,
                 LAG(transaction_date) OVER (
                     PARTITION BY {id_col}
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_transaction_date
             FROM {seq_table}
         )
@@ -4833,7 +4841,7 @@ def analyze_cancel_expire_before_prev_prev_expire(
                 *,
                 LAG(membership_expire_date, 2) OVER (
                     PARTITION BY user_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_prev_expire_date
             FROM {seq_table}
         )
@@ -4865,7 +4873,7 @@ def analyze_cancel_expire_before_prev_prev_expire(
                 *,
                 LAG(membership_expire_date, 2) OVER (
                     PARTITION BY user_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_prev_expire_date
             FROM {seq_table}
         ),
@@ -4895,7 +4903,7 @@ def analyze_cancel_expire_before_prev_prev_expire(
                 *,
                 LAG(membership_expire_date, 2) OVER (
                     PARTITION BY user_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_prev_expire_date
             FROM {seq_table}
         ),
@@ -4949,7 +4957,7 @@ def analyze_cancel_expire_before_prev_prev_expire(
                 *,
                 LAG(membership_expire_date, 2) OVER (
                     PARTITION BY user_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_prev_expire_date
             FROM {seq_table}
         ),
@@ -4989,11 +4997,11 @@ def analyze_cancel_expire_before_prev_prev_expire(
                     *,
                     LAG(membership_expire_date, 1) OVER (
                         PARTITION BY user_id
-                        ORDER BY transaction_date, membership_expire_date
+                        ORDER BY {TRANSACTION_ORDER_BY}
                     ) AS prev_expire_date,
                     LAG(membership_expire_date, 2) OVER (
                         PARTITION BY user_id
-                        ORDER BY transaction_date, membership_expire_date
+                        ORDER BY {TRANSACTION_ORDER_BY}
                     ) AS prev_prev_expire_date
                 FROM {seq_table}
             )
@@ -5055,7 +5063,7 @@ def analyze_cancel_expire_before_prev_prev_expire(
                 *,
                 LAG(membership_expire_date, 2) OVER (
                     PARTITION BY user_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_prev_expire_date
             FROM {seq_table}
         )
@@ -5148,7 +5156,7 @@ def exclude_cancel_expire_before_prev_prev_expire_users(
                 is_cancel,
                 LAG(membership_expire_date, 2) OVER (
                     PARTITION BY {id_col}
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_prev_expire_date
             FROM {seq_table}
         )
@@ -5335,7 +5343,7 @@ def analyze_consecutive_cancel_transactions(
                 *,
                 LAG(is_cancel) OVER (
                     PARTITION BY user_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_is_cancel
             FROM {seq_table}
         ),
@@ -5366,13 +5374,10 @@ def analyze_consecutive_cancel_transactions(
     streak_dist = con.execute(f"""
         WITH numbered AS (
             SELECT
-                user_id,
-                is_cancel,
-                transaction_date,
-                membership_expire_date,
+                *,
                 ROW_NUMBER() OVER (
                     PARTITION BY user_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS rn
             FROM {seq_table}
         ),
@@ -5381,7 +5386,7 @@ def analyze_consecutive_cancel_transactions(
                 *,
                 rn - ROW_NUMBER() OVER (
                     PARTITION BY user_id, is_cancel
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS grp
             FROM numbered
         ),
@@ -5421,7 +5426,7 @@ def analyze_consecutive_cancel_transactions(
                 *,
                 LAG(is_cancel) OVER (
                     PARTITION BY user_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_is_cancel
             FROM {seq_table}
         ),
@@ -5455,7 +5460,7 @@ def analyze_consecutive_cancel_transactions(
                 *,
                 LAG(is_cancel) OVER (
                     PARTITION BY user_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_is_cancel
             FROM {seq_table}
         ),
@@ -5496,7 +5501,7 @@ def analyze_consecutive_cancel_transactions(
                     *,
                     LAG(is_cancel) OVER (
                         PARTITION BY user_id
-                        ORDER BY transaction_date, membership_expire_date
+                        ORDER BY {TRANSACTION_ORDER_BY}
                     ) AS prev_is_cancel
                 FROM {seq_table}
             ),
@@ -5515,7 +5520,7 @@ def analyze_consecutive_cancel_transactions(
                 s.is_cancel
             FROM {seq_table} s
             JOIN users_with_consecutive u ON s.user_id = u.user_id
-            ORDER BY s.user_id, s.transaction_date, s.membership_expire_date
+            ORDER BY s.user_id, {TRANSACTION_ORDER_BY}
         """).fetchdf()
         logger.info(f"\n{sample_users.to_string()}")
 
@@ -5637,7 +5642,7 @@ def exclude_consecutive_cancel_users(
                 is_cancel,
                 LAG(is_cancel) OVER (
                     PARTITION BY {id_col}
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_is_cancel
             FROM {seq_table}
         )
@@ -5646,11 +5651,22 @@ def exclude_consecutive_cancel_users(
         WHERE is_cancel = 1 AND prev_is_cancel = 1
     """
 
-    anomaly_count = con.execute(f"""
-        SELECT COUNT(*) FROM (
-            {consecutive_subquery}
-        ) t
-    """).fetchone()[0]
+    if dry_run:
+        anomaly_count = con.execute(f"""
+            SELECT COUNT(*) FROM (
+                {consecutive_subquery}
+            ) t
+        """).fetchone()[0]
+    else:
+        # Materialize once so the reported count and every target-table filter
+        # consume the exact same cohort.
+        con.execute(f"""
+            CREATE OR REPLACE TABLE _consecutive_cancel_users_temp AS
+            {consecutive_subquery};
+        """)
+        anomaly_count = con.execute(
+            "SELECT COUNT(*) FROM _consecutive_cancel_users_temp"
+        ).fetchone()[0]
     logger.info(f"제외 대상 유저 수: {anomaly_count:,} ({anomaly_count/total_users*100:.2f}%)")
 
     if num_samples is not None and num_samples > 0:
@@ -5664,6 +5680,8 @@ def exclude_consecutive_cancel_users(
 
     if anomaly_count == 0:
         logger.info("제외할 유저가 없습니다.")
+        if not dry_run:
+            con.execute("DROP TABLE IF EXISTS _consecutive_cancel_users_temp;")
         con.close()
         return
 
@@ -5705,12 +5723,6 @@ def exclude_consecutive_cancel_users(
         con.close()
         logger.info(f"=== 연속 is_cancel=1 유저 제외 완료 ===\n")
         return
-
-    # 연속 is_cancel=1을 가진 유저 추출
-    con.execute(f"""
-        CREATE OR REPLACE TABLE _consecutive_cancel_users_temp AS
-        {consecutive_subquery};
-    """)
 
     # 대상 테이블에서 해당 유저 제외
     for t in tqdm(target_tables, desc="연속 is_cancel 유저 제외"):
@@ -5815,7 +5827,7 @@ def analyze_expire_date_decrease(
                 *,
                 LAG(membership_expire_date) OVER (
                     PARTITION BY user_id, sequence_group_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_expire_date
             FROM {seq_table}
         ),
@@ -5852,7 +5864,7 @@ def analyze_expire_date_decrease(
                 *,
                 LAG(membership_expire_date) OVER (
                     PARTITION BY user_id, sequence_group_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_expire_date
             FROM {seq_table}
         ),
@@ -5883,7 +5895,7 @@ def analyze_expire_date_decrease(
                 *,
                 LAG(membership_expire_date) OVER (
                     PARTITION BY user_id, sequence_group_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_expire_date
             FROM {seq_table}
         ),
@@ -5942,7 +5954,7 @@ def analyze_expire_date_decrease(
                 *,
                 LAG(membership_expire_date) OVER (
                     PARTITION BY user_id, sequence_group_id
-                    ORDER BY transaction_date, membership_expire_date
+                    ORDER BY {TRANSACTION_ORDER_BY}
                 ) AS prev_expire_date
             FROM {seq_table}
         ),
@@ -5976,7 +5988,7 @@ def analyze_expire_date_decrease(
                     *,
                     LAG(membership_expire_date) OVER (
                         PARTITION BY user_id, sequence_group_id
-                        ORDER BY transaction_date, membership_expire_date
+                        ORDER BY {TRANSACTION_ORDER_BY}
                     ) AS prev_expire_date
                 FROM {seq_table}
             )

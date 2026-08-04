@@ -7,8 +7,10 @@ from kkbox.config import PipelineConfig
 from kkbox.pipeline import (
     PipelineError,
     _assert_common_users,
+    _export_table,
     _filter_mapped_churn_transition,
     _final_statistics,
+    _load_legacy_module,
     _require_tables,
     _table_metadata,
     run_pipeline,
@@ -49,6 +51,25 @@ def test_content_fingerprint_is_independent_of_row_order() -> None:
         connection.close()
 
     assert first["content_fingerprint"] == second["content_fingerprint"]
+
+
+def test_checkpoint_file_is_independent_of_source_row_order(tmp_path: Path) -> None:
+    connection = duckdb.connect(":memory:")
+    try:
+        connection.execute(
+            "CREATE TABLE first AS SELECT * FROM (VALUES (1, 'a'), (2, 'b')) t(id, v)"
+        )
+        connection.execute(
+            "CREATE TABLE second AS SELECT * FROM (VALUES (2, 'b'), (1, 'a')) t(id, v)"
+        )
+
+        first = _export_table(connection, "first", tmp_path / "stages" / "first.parquet")
+        second = _export_table(connection, "second", tmp_path / "stages" / "second.parquet")
+    finally:
+        connection.close()
+
+    assert first["content_fingerprint"] == second["content_fingerprint"]
+    assert first["file_sha256"] == second["file_sha256"]
 
 
 def test_final_contract_is_enforced(tmp_path: Path) -> None:
@@ -145,6 +166,69 @@ def test_mapped_churn_transition_reports_missing_tables(tmp_path: Path) -> None:
             v1_churn_value=0,
             v2_churn_values=(0, 1),
         )
+
+
+def test_transaction_windows_are_independent_of_physical_row_order(tmp_path: Path) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    legacy = _load_legacy_module(
+        _config(project_root),
+        "main.py",
+        "_kkbox_legacy_pipeline_transaction_order_test",
+    )
+    transactions = [
+        (1, 2, 30, 100, 100, 1, "2017-01-01", "2017-01-31", 1),
+        (1, 1, 30, 100, 100, 1, "2017-01-01", "2017-01-31", 0),
+        (1, 3, 30, 100, 100, 1, "2017-02-01", "2017-03-03", 1),
+        (2, 1, 30, 100, 100, 1, "2017-01-01", "2017-01-31", 0),
+    ]
+
+    results = []
+    for index, rows in enumerate((transactions, list(reversed(transactions)))):
+        db_path = tmp_path / f"order-{index}.duckdb"
+        connection = duckdb.connect(str(db_path))
+        connection.execute("""
+            CREATE TABLE transactions_merge (
+                user_id BIGINT,
+                payment_method_id BIGINT,
+                payment_plan_days BIGINT,
+                plan_list_price BIGINT,
+                actual_amount_paid BIGINT,
+                is_auto_renew BIGINT,
+                transaction_date DATE,
+                membership_expire_date DATE,
+                is_cancel BIGINT
+            )
+        """)
+        connection.executemany(
+            "INSERT INTO transactions_merge VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows
+        )
+        connection.execute("CREATE TABLE cohort AS SELECT * FROM (VALUES (1), (2)) t(user_id)")
+        connection.close()
+
+        legacy.create_transactions_seq(str(db_path))
+        legacy.add_actual_plan_days(str(db_path))
+        legacy.analyze_consecutive_cancel_transactions(
+            str(db_path), num_samples=None, output_dir=str(tmp_path / f"plots-{index}")
+        )
+        legacy.exclude_consecutive_cancel_users(
+            str(db_path), target_tables=["cohort"], num_samples=None
+        )
+
+        connection = duckdb.connect(str(db_path), read_only=True)
+        try:
+            sequence_rows = connection.execute("""
+                SELECT * FROM transactions_seq
+                ORDER BY user_id, sequence_group_id, sequence_id
+            """).fetchall()
+            remaining_users = connection.execute(
+                "SELECT list(user_id ORDER BY user_id) FROM cohort"
+            ).fetchone()[0]
+        finally:
+            connection.close()
+        results.append((sequence_rows, remaining_users))
+
+    assert results[0] == results[1]
+    assert results[0][1] == [2]
 
 
 def test_reversed_stage_range_fails_before_execution(tmp_path: Path) -> None:

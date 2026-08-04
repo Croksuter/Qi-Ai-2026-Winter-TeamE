@@ -222,8 +222,10 @@ blockers record the commit and verification that resolved them.
   3,095 negative users, not the documented 25,348-row reduction.
 - Suggested fix: recover the exact feature-generation input/version or the omitted cohort predicate;
   do not weaken the 650,419-row hard gate or delete deprecated data meanwhile.
-- Verification evidence: full canonical pipeline run stopped at 675,772 rows, and direct DuckDB
-  comparison of all deprecated stage/final Parquets on 2026-08-05.
+- Verification evidence: after restoring the complete legacy ID domain, the canonical run stopped
+  at 675,818 rows with 3,096 negative-term users. Against the deprecated final artifact it has
+  25,872 new-only and 473 legacy-only users, with no churn-label mismatch among shared users. Direct
+  DuckDB comparison of all deprecated stage/final Parquets was performed on 2026-08-05.
 
 ## KKBOX-AUD-022 — Migration renumbered IDs after cohort filtering
 
@@ -244,17 +246,18 @@ blockers record the commit and verification that resolved them.
 
 - Severity: Medium
 - Status: open
-- Evidence: `src/main.py:2454-2494` orders sequence windows only by `transaction_date` and
-  `membership_expire_date`; rows tied on both fields can still differ in cancellation, plan, price,
-  amount, renewal, or payment method.
+- Evidence: the prior `src/main.py` ordering used only `transaction_date` and
+  `membership_expire_date`; rows tied on both fields could still differ in cancellation, plan,
+  price, amount, renewal, or payment method.
 - Risk: tied rows can receive different predecessor and sequence IDs across execution plans, changing
-  downstream anomaly filters and membership features. The canonical run differs from deprecated
-  checkpoints by 7 users after actual-plan filtering and 5 users after sequence filters.
+  downstream anomaly filters and membership features.
 - Reproduction: provide one user with two rows sharing transaction and expiry dates but differing in
   other transaction fields, then vary physical input order.
-- Suggested fix: define and test one complete deterministic transaction sort key across every related
-  window before relying on two-run fingerprints.
-- Verification evidence: source inspection plus canonical/deprecated stage row-count comparison.
+- Resolution in review: `TRANSACTION_ORDER_BY` defines one complete ordering across every related
+  transaction window; rows still tied on all eight fields are exact transaction duplicates.
+- Verification evidence: `tests/test_pipeline.py::test_transaction_windows_are_independent_of_physical_row_order`
+  builds the same tied rows in opposite physical orders. Keep this item open until two production
+  sequence runs produce identical fingerprints.
 
 ## KKBOX-AUD-024 — Legacy feature validator reports 33 columns for a 34-column contract
 
@@ -279,3 +282,90 @@ blockers record the commit and verification that resolved them.
 - Verification: `.gitignore:15`; `git ls-files manifests/stages` returns no paths while the runtime
   manifest files remain present locally. The dedicated reviewer’s initial batch-3 rejection is
   resolved by the index removal.
+
+## KKBOX-AUD-026 — Consecutive-cancel count and filter used separate query evaluations
+
+- Severity: High
+- Status: resolved
+- Evidence: the prior `src/main.py::exclude_consecutive_cancel_users` counted the anomaly subquery,
+  then evaluated it again to build the filter table; the stable-ID production run logged 151 users
+  but removed 153.
+- Risk: the audit count and the materialized exclusion cohort could disagree, and each target table
+  could be filtered from evidence different from the reported evidence.
+- Reproduction: run the non-total-order predecessor window over tied transaction rows, count it, then
+  reevaluate it after an execution-plan change.
+- Resolution: materialize `_consecutive_cancel_users_temp` once before counting and make every target
+  table consume that same materialized cohort.
+- Verification: `tests/test_pipeline.py::test_transaction_windows_are_independent_of_physical_row_order`
+  exercises the materialized filter after reversing physical input order; the corrected batch passed
+  the dedicated reviewer’s second review.
+
+## KKBOX-AUD-027 — Historical transaction tie order is absent from canonical inputs
+
+- Severity: High
+- Status: open
+- Evidence: the canonical and deprecated sequence-filter cohorts have a 2,139-user symmetric
+  difference, and every differing user belongs to the 5,172 users with duplicate transaction and
+  expiry dates. Six natural deterministic tie-break variants and canonical raw Parquet row order all
+  failed to reproduce the deprecated cohort; the best tested variant still differed by 1,957 users.
+- Risk: the deprecated sequence checkpoint fingerprint cannot be reproduced exactly even after the
+  new pipeline becomes deterministic, so the legacy deletion gate remains closed.
+- Reproduction: compare the canonical pre-sequence cohort with deprecated `5. filter 4`, isolate
+  tied users, then rerun predecessor windows under alternative complete ordering keys.
+- Suggested fix: recover the historical DuckDB/table ordering or the exact tie-break contract; if it
+  no longer exists, require an explicit research-baseline decision instead of silently accepting a
+  newly deterministic cohort.
+- Verification evidence: targeted DuckDB simulations on all 5,172 tied users on 2026-08-05. Do not
+  delete deprecated data while this High item is open.
+
+## KKBOX-AUD-028 — Total ordering referenced columns dropped by an intermediate CTE
+
+- Severity: Medium
+- Status: resolved
+- Evidence: reviewer reproduction at `src/main.py:5374` found that
+  `analyze_consecutive_cancel_transactions` projected only four transaction columns plus `rn`, then
+  its next CTE ordered by `TRANSACTION_ORDER_BY`, which also references renewal, method, plan, price,
+  and amount columns.
+- Risk: the consecutive-cancel analysis helper failed at runtime with a DuckDB BinderException even
+  though the main unit suite passed.
+- Reproduction: create tied transaction rows, run `create_transactions_seq` and
+  `add_actual_plan_days`, then call `analyze_consecutive_cancel_transactions`.
+- Resolution: retain the complete sequence row in the `numbered` CTE before applying the shared sort
+  key in the next window.
+- Verification: the dedicated reviewer reproduced `Referenced column "is_auto_renew" not found`;
+  `tests/test_pipeline.py::test_transaction_windows_are_independent_of_physical_row_order` now calls
+  the affected analysis helper on both physical input orders, and the corrected batch passed the
+  same reviewer’s second review.
+
+## KKBOX-AUD-029 — Checkpoint file order remained dependent on table scan order
+
+- Severity: Medium
+- Status: resolved
+- Evidence: reviewer inspection of `src/main.py:2632`, `src/main.py:2844`, and
+  `src/kkbox/pipeline.py:278` found short CTAS ordering and an unordered `COPY (SELECT * ...)`.
+- Risk: content fingerprints could match while Parquet byte order and the recorded file SHA-256
+  changed across equivalent runs, causing checkpoint verification or later research caching to fail.
+- Reproduction: materialize equivalent tied rows in opposite physical orders and export both without
+  an explicit total ordering.
+- Resolution: sequence CTAS and sample queries use the shared complete transaction key; generic
+  checkpoint export uses `ORDER BY ALL`, making exact duplicate rows interchangeable.
+- Verification: `tests/test_pipeline.py::test_checkpoint_file_is_independent_of_source_row_order`
+  compares both content fingerprints and Parquet SHA-256 values; the corrected batch passed the same
+  dedicated reviewer’s second review.
+
+## KKBOX-AUD-030 — Deterministic checkpoint export requires a full-table sort
+
+- Severity: Low
+- Status: open
+- Evidence: dedicated reviewer inspection of `src/kkbox/pipeline.py:278`; every checkpoint export now
+  executes `ORDER BY ALL`, including large `user_logs_merge` tables.
+- Risk: correctness is deterministic, but external sorting may substantially increase runtime,
+  memory pressure, temporary-disk use, or spill failures at production scale.
+- Reproduction: compare runtime and DuckDB temporary storage for a production checkpoint export with
+  and without the explicit sort.
+- Suggested fix: retain deterministic export for this migration; if production cost is excessive,
+  configure DuckDB spill storage and replace the generic order with reviewed table-specific stable
+  keys without weakening file reproducibility.
+- Verification evidence: small-fixture Parquet SHA determinism is covered by
+  `tests/test_pipeline.py::test_checkpoint_file_is_independent_of_source_row_order`; production-scale
+  cost remains unverified.

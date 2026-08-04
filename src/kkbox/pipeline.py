@@ -275,7 +275,7 @@ def _export_table(
     partial.unlink(missing_ok=True)
     metadata = _table_metadata(connection, table)
     connection.execute(
-        f"COPY (SELECT * FROM {_ident(table)}) TO '{_sql_string(partial)}' "
+        f"COPY (SELECT * FROM {_ident(table)} ORDER BY ALL) TO '{_sql_string(partial)}' "
         "(FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 122880)"
     )
     os.replace(partial, output)
