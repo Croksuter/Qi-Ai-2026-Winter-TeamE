@@ -4,6 +4,8 @@ import importlib.util
 from pathlib import Path
 from types import ModuleType
 
+import pytest
+
 
 def _main_module() -> ModuleType:
     project_root = Path(__file__).resolve().parents[1]
@@ -25,8 +27,8 @@ def test_build_ml_features_uses_granular_chain_and_optional_export(monkeypatch, 
             self.completed_steps = ("validate", "export")
 
         def __getattr__(self, name: str):
-            def chain(*args):
-                calls.append((name, *args))
+            def chain(*args, **kwargs):
+                calls.append((name, args, kwargs))
                 return self
 
             return chain
@@ -40,15 +42,22 @@ def test_build_ml_features_uses_granular_chain_and_optional_export(monkeypatch, 
     assert isinstance(engineer, FakeFeatureEngineer)
     assert calls == [
         ("init", db_path),
-        ("last_transaction",),
-        ("membership_history",),
-        ("filter_logs",),
-        ("log_features",),
-        ("transaction_features",),
-        ("member_features",),
-        ("assemble",),
-        ("validate",),
-        ("export", output_path),
+        (
+            "set",
+            (),
+            {"temp_db_path": None, "preserve_order": True, "overwrite": False},
+        ),
+        ("summary", (), {"emit": False}),
+        ("last_transaction", (), {}),
+        ("membership_history", (), {}),
+        ("filter_logs", (), {}),
+        ("log_features", (), {}),
+        ("transaction_features", (), {}),
+        ("member_features", (), {}),
+        ("assemble", (), {}),
+        ("validate", (), {}),
+        ("table_summary", (("ml_features",),), {"emit": False}),
+        ("export", (output_path,), {}),
     ]
 
 
@@ -73,11 +82,24 @@ def test_main_loads_configured_work_db_without_implicit_export(monkeypatch, tmp_
     monkeypatch.setattr(
         module,
         "build_ml_features",
-        lambda db_path, *, output_path: calls.append(("build", db_path, output_path)) or Engineer(),
+        lambda db_path, **options: calls.append(("build", db_path, options)) or Engineer(),
     )
 
     assert module.main(["--config", str(config_path)]) == 0
-    assert calls == [("config", config_path), ("build", work_db, None)]
+    assert calls == [
+        ("config", config_path),
+        (
+            "build",
+            work_db,
+            {
+                "temp_db_path": None,
+                "preserve_order": True,
+                "overwrite_temp": False,
+                "emit_summary": True,
+                "output_path": None,
+            },
+        ),
+    ]
 
 
 def test_main_exports_only_to_an_explicit_output(monkeypatch, tmp_path) -> None:
@@ -97,8 +119,42 @@ def test_main_exports_only_to_an_explicit_output(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(
         module,
         "build_ml_features",
-        lambda db_path, *, output_path: calls.append((db_path, output_path)) or Engineer(),
+        lambda db_path, **options: calls.append((db_path, options)) or Engineer(),
     )
 
-    assert module.main(["--output", str(output_path)]) == 0
-    assert calls == [(work_db, output_path)]
+    temp_db = tmp_path / "temp.duckdb"
+    assert (
+        module.main(
+            [
+                "--temp-db",
+                str(temp_db),
+                "--overwrite-temp",
+                "--no-preserve-order",
+                "--no-summary",
+                "--output",
+                str(output_path),
+            ]
+        )
+        == 0
+    )
+    assert calls == [
+        (
+            work_db,
+            {
+                "temp_db_path": temp_db,
+                "preserve_order": False,
+                "overwrite_temp": True,
+                "emit_summary": False,
+                "output_path": output_path,
+            },
+        )
+    ]
+
+
+def test_main_rejects_overwrite_without_temp_destination() -> None:
+    module = _main_module()
+
+    with pytest.raises(SystemExit) as error:
+        module.main(["--overwrite-temp"])
+
+    assert error.value.code == 2

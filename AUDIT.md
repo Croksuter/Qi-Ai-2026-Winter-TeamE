@@ -619,18 +619,18 @@ blockers record the commit and verification that resolved them.
   invalid tables, and fail only after the expensive final assembly.
 - Reproduction: make `create_user_last_txn` emit two rows for one `user_id`; the initial chain invoked
   the membership-history step before reporting the malformed grain.
-- Resolution: `src/kkbox/feature_engineering.py:299` now checks every atomic output immediately, and
-  `src/kkbox/feature_engineering.py:414` enforces row count, uniqueness, NULL, reference count, and
+- Resolution: `src/kkbox/feature_engineering.py:342` now checks every atomic output immediately, and
+  `src/kkbox/feature_engineering.py:457` enforces row count, uniqueness, NULL, reference count, and
   bidirectional user-set equality before the next method can run.
 - Verification: `tests/test_feature_engineering.py:101` proves a malformed first output raises
-  `FeatureEngineeringError` without invoking the downstream history step; the full suite reports 44
+  `FeatureEngineeringError` without invoking the downstream history step; the full suite reports 57
   passing tests.
 
 ## KKBOX-AUD-045 — New composition root made historical audit paths ambiguous
 
 - Severity: Low
 - Status: resolved
-- Evidence: introducing the current chain composition at `src/main.py:20` reused the pathname that
+- Evidence: introducing the current chain composition at `src/main.py:24` reused the pathname that
   older audit entries used for the archived 6,000-line transform script.
 - Risk: a reader following an old `src/main.py:<line>` citation would land in the new short entrypoint
   and could conclude that the original evidence had been lost or fabricated.
@@ -639,7 +639,7 @@ blockers record the commit and verification that resolved them.
 - Resolution: repoint every historical `main.py` and `feature-engineer-for-ml.py` citation to the
   immutable `.deprecated/src-legacy-2026-08-06/` snapshot.
 - Verification: repository search leaves active `src/main.py` references only for the new composition
-  root and its direct-execution tests; the full suite reports 44 passing tests.
+  root and its direct-execution tests; the full suite reports 57 passing tests.
 
 ## KKBOX-AUD-046 — Direct feature export inherited physical table row order
 
@@ -651,10 +651,10 @@ blockers record the commit and verification that resolved them.
   when DuckDB physical row order changed, weakening reproducibility and content fingerprint checks.
 - Reproduction: create the same `ml_features` rows in different insertion orders and export through
   the direct chain API.
-- Resolution: `src/kkbox/feature_engineering.py:276` exports from
+- Resolution: `src/kkbox/feature_engineering.py:319` exports from
   `SELECT * FROM ml_features ORDER BY ALL` before the atomic file replacement.
 - Verification: `tests/test_feature_engineering.py:144` inserts users in reverse order and verifies
-  that direct Parquet output is ordered by `user_id`; the full suite reports 44 passing tests.
+  that direct Parquet output is ordered by `user_id`; the full suite reports 57 passing tests.
 
 ## KKBOX-AUD-047 — Direct entrypoint could bypass the canonical stage manifest
 
@@ -674,3 +674,104 @@ blockers record the commit and verification that resolved them.
   `kkbox pipeline run --from features --to features`.
 - Verification: `tests/test_main_entrypoint.py` proves both the no-export default and explicit-output
   forwarding; CLI help exposes only the opt-in `--output` interface.
+
+## KKBOX-AUD-048 — Version pairs were modeled as horizontal key joins
+
+- Severity: High
+- Status: resolved
+- Evidence: the proposed fluent usage applied `LEFT JOIN` semantics to train, transaction, and log
+  version pairs, but `.deprecated/src-legacy-2026-08-06/main.py:157` defines their migration as
+  version-aware row concatenation, with v2 precedence only for duplicate train users.
+- Risk: joining two transaction or log histories on a user key creates a many-to-many expansion and
+  colliding value columns. Joining train versions also loses the explicit v2-precedence rule.
+- Reproduction: join two transaction tables containing multiple rows for the same `msno`; the output
+  row count becomes the product of the per-user row counts instead of their sum.
+- Resolution: `src/kkbox/transforms.py:177` implements schema-checked `concat_tables()` with optional
+  deterministic key precedence. `src/kkbox/transforms.py:256` reserves `merge_table()` for a true
+  two-table join and rejects ambiguous non-key columns.
+- Verification: `tests/test_database_transforms.py:45` proves deterministic v2 precedence and source
+  removal; `tests/test_database_transforms.py:81` proves an ambiguous version join fails without
+  changing either source table.
+
+## KKBOX-AUD-049 — Proposed raw identifiers did not match the canonical data contract
+
+- Severity: High
+- Status: resolved
+- Evidence: `configs/raw_sources.toml` declares `msno` as the shared entity key and
+  `sample_submission_zero` as the v1 submission name, while the proposed chain used `member_id`,
+  `id`, `transaction_id`, `log_id`, and `sample_submission` before creating those columns.
+- Risk: the chain either fails on missing columns or combines unrelated identifier domains into one
+  mapping, making cross-table intersection and downstream user features invalid.
+- Reproduction: inspect the Parquet schemas declared in `configs/raw_sources.toml`, then attempt the
+  proposed merge or ID-map calls against a newly initialized raw work database.
+- Resolution: `src/kkbox/transforms.py:309` requires explicit `(table, source_column)` pairs, validates
+  every source column, builds one deterministic full-domain map, and rejects anything other than the
+  exact `int` or `str` ID type. The documented canonical example maps `msno` consistently.
+- Verification: `tests/test_database_transforms.py:119` proves two tables share one stable full-domain
+  integer mapping before their common-user intersection is applied.
+
+## KKBOX-AUD-050 — Epoch-offset conversion was incompatible with YYYYMMDD raw dates
+
+- Severity: High
+- Status: resolved
+- Evidence: `configs/raw_sources.toml` declares transaction, expiry, registration, and log dates as
+  encoded `BIGINT` fields, and the archived converter parses them with `%Y%m%d`; treating values such
+  as `20170331` as days since 1970 produces an unrelated timestamp.
+- Risk: transaction order, membership windows, churn boundaries, and every time-derived ML feature
+  become invalid even though the conversion itself may complete successfully.
+- Reproduction: compare parsing `20170331` with `%Y%m%d` against adding 20,170,331 days to the Unix
+  epoch.
+- Resolution: `src/kkbox/transforms.py:813` separates encoded-format parsing from numeric-offset mode
+  and rejects mixing the two. The KKBox usage guide explicitly selects `format="%Y%m%d"`.
+- Verification: `tests/test_database_transforms.py:202` converts two encoded dates and verifies their
+  exact exported calendar values.
+
+## KKBOX-AUD-051 — preserve_order was described as a universal row-order guarantee
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the proposed option claimed that every operation would always retain order, while joins,
+  aggregation, and SQL relations have no stable semantic row order without an explicit ordering key.
+- Risk: downstream fingerprints or sequence logic could accidentally depend on physical insertion
+  order and change across equivalent executions.
+- Reproduction: construct the same joined relation with different physical input orders and read it
+  without `ORDER BY`.
+- Resolution: `src/kkbox/transforms.py:48` maps the option only to DuckDB's
+  `preserve_insertion_order` setting. `docs/feature-engineering.md:161` states that semantic ordering
+  still requires `ORDER BY`, and deterministic Parquet export retains its explicit sort.
+- Verification: `tests/test_database_transforms.py:28` proves temp-database continuation preserves
+  the source database, while `tests/test_feature_engineering.py:144` independently verifies sorted
+  feature export.
+
+## KKBOX-AUD-052 — Direct map_columns bypassed the protected user key
+
+- Severity: High
+- Status: resolved
+- Evidence: dedicated reviewer reproduction called the inherited public
+  `FeatureEngineer.map_columns()` directly and changed `user_id`, bypassing the protection that only
+  existed in the convenience `map()` dispatcher.
+- Risk: remapping the user key in one relation breaks cross-table identity, user-grain validation,
+  and every downstream join without necessarily changing row count.
+- Reproduction: create `features(user_id=1)` and call `map_columns(cols=("user_id",), ...)`; the
+  reviewed implementation changed the stored key to `2`.
+- Resolution: `src/kkbox/transforms.py:28` defines a shared protected-column hook,
+  `src/kkbox/feature_engineering.py:42` declares `user_id` protected for every generic mapping entry
+  point, and `src/kkbox/transforms.py:702` checks it before opening a write transaction.
+- Verification: `tests/test_database_transforms.py:281` invokes both `map()` and direct
+  `map_columns()` and proves each fails while the original user key remains unchanged.
+
+## KKBOX-AUD-053 — Duplicate rename sources were silently collapsed
+
+- Severity: Medium
+- Status: resolved
+- Evidence: dedicated reviewer reproduction passed `[("a", "x"), ("a", "y")]`; converting the
+  mapping to a dictionary silently retained only the final destination and produced `y` without
+  reporting that `x` was discarded.
+- Risk: generated transform specifications can appear to execute successfully while producing a
+  schema different from the requested mapping.
+- Reproduction: create a table with column `a`, then pass the duplicate-source mapping to
+  `rename_col()` and inspect the resulting schema.
+- Resolution: `src/kkbox/transforms.py:508` validates source-name uniqueness before building the
+  lookup dictionary or opening a write transaction.
+- Verification: `tests/test_database_transforms.py:189` proves the duplicate mapping raises and the
+  original table remains byte-for-byte logically unchanged.

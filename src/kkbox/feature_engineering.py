@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Literal, Self
 from uuid import uuid4
@@ -12,16 +12,17 @@ from uuid import uuid4
 import duckdb
 
 from kkbox._legacy import feature_steps
+from kkbox.transforms import DuckDBTransformer, DuckDBTransformError
 
 FeatureValidationError = feature_steps.FeatureValidationError
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-class FeatureEngineeringError(RuntimeError):
+class FeatureEngineeringError(DuckDBTransformError):
     """Raised when a feature step cannot satisfy its table contract."""
 
 
-class FeatureEngineer:
+class FeatureEngineer(DuckDBTransformer):
     """Build ML features through explicit, chainable stages.
 
     The object stores orchestration state only.  Every calculation remains in
@@ -37,16 +38,11 @@ class FeatureEngineer:
         "members_features",
         "ml_features",
     )
+    error_type = FeatureEngineeringError
+    protected_columns = frozenset({"user_id"})
 
     def __init__(self, db_path: str | Path) -> None:
-        self.db_path = Path(db_path)
-        self._completed_steps: list[str] = []
-
-    @property
-    def completed_steps(self) -> tuple[str, ...]:
-        """Return successfully completed atomic steps in execution order."""
-
-        return tuple(self._completed_steps)
+        super().__init__(db_path)
 
     def build_user_context(self) -> Self:
         """Build the last-transaction and membership-history tables."""
@@ -154,7 +150,7 @@ class FeatureEngineer:
 
         table_sql = self._quote_identifier(table)
         self._require_tables((table,))
-        connection = duckdb.connect(str(self.db_path))
+        connection = self._connect()
         try:
             if isinstance(predicate, str):
                 if not predicate.strip():
@@ -195,22 +191,52 @@ class FeatureEngineer:
 
     def map(
         self,
-        feature: str,
-        mapper: Callable[..., object],
+        feature: str | None = None,
+        mapper: Callable[..., object] | None = None,
         *,
-        inputs: str | tuple[str, ...] | list[str],
-        return_type: str,
+        inputs: str | Sequence[str] | None = None,
+        return_type: str | None = None,
         table: str = "ml_features",
-        overwrite: bool = False,
-        null_handling: Literal["default", "special"] = "default",
+        overwrite: bool | None = None,
+        null_handling: Literal["default", "special"] | None = None,
+        tables: str | Sequence[str] | None = None,
+        cols: str | Sequence[str] | None = None,
+        func: Callable[..., object] | None = None,
+        return_types: Sequence[str] | None = None,
     ) -> Self:
-        """Create or explicitly overwrite one feature with a Python callable."""
+        """Map one feature, or dispatch a batch mapping in ``tables/cols`` form."""
+
+        if tables is not None or cols is not None or func is not None:
+            if feature is not None or mapper is not None or return_type is not None:
+                raise FeatureEngineeringError(
+                    "single-feature and tables/cols map arguments cannot be mixed"
+                )
+            if cols is None or func is None:
+                raise FeatureEngineeringError(
+                    "batch map requires cols and func"
+                )
+            return self.map_columns(
+                tables="all" if tables is None else tables,
+                cols=cols,
+                func=func,
+                inputs=inputs,
+                return_types=return_types,
+                overwrite=True if overwrite is None else overwrite,
+                null_handling="special" if null_handling is None else null_handling,
+            )
+
+        if feature is None or mapper is None or inputs is None or return_type is None:
+            raise FeatureEngineeringError(
+                "single-feature map requires feature, mapper, inputs, and return_type"
+            )
+        overwrite = False if overwrite is None else overwrite
+        null_handling = "default" if null_handling is None else null_handling
 
         table_sql = self._quote_identifier(table)
         feature_sql = self._quote_identifier(feature)
         columns = self._normalize_columns(inputs)
         self._require_tables((table,))
-        connection = duckdb.connect(str(self.db_path))
+        connection = self._connect()
         try:
             schema = self._table_schema(connection, table)
             self._require_columns(schema, columns, table)
@@ -261,19 +287,36 @@ class FeatureEngineer:
         self._completed_steps.append("validate")
         return self
 
-    def export(self, output_path: str | Path) -> Self:
-        """Atomically export ``ml_features`` as Zstd-compressed Parquet."""
+    def export(
+        self,
+        output_path: str | Path | None = None,
+        *,
+        db_path: str | Path | None = None,
+        table: str = "ml_features",
+        overwrite: bool = False,
+    ) -> Self:
+        """Export one table to Parquet or the complete database via ``db_path``."""
 
-        self._require_tables(("ml_features",))
+        if db_path is not None:
+            if output_path is not None:
+                raise FeatureEngineeringError(
+                    "choose either a Parquet output_path or database db_path"
+                )
+            return self.export_database(db_path, overwrite=overwrite)
+        if output_path is None:
+            raise FeatureEngineeringError("Parquet export requires output_path")
+
+        self._require_tables((table,))
         destination = Path(output_path)
         destination.parent.mkdir(parents=True, exist_ok=True)
         partial = destination.with_suffix(destination.suffix + ".partial")
         partial.unlink(missing_ok=True)
-        connection = duckdb.connect(str(self.db_path), read_only=True)
+        connection = self._connect(read_only=True)
         try:
             escaped = str(partial).replace("'", "''")
+            table_sql = self._quote_identifier(table)
             connection.execute(
-                f"COPY (SELECT * FROM ml_features ORDER BY ALL) TO '{escaped}' "
+                f"COPY (SELECT * FROM {table_sql} ORDER BY ALL) TO '{escaped}' "
                 "(FORMAT parquet, COMPRESSION zstd, OVERWRITE_OR_IGNORE true)"
             )
         finally:

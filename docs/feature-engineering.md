@@ -83,6 +83,86 @@ registered as pure functions and therefore must be deterministic. The
 Both transformations build a staging table inside a transaction. Callable or
 SQL failures roll back without replacing the original table.
 
+## General DuckDB transform chain
+
+The same object can prepare relational inputs before the ML-specific stages.
+Built-in table replacements use staging tables, and every operation returns the
+same object:
+
+```python
+from kkbox import FeatureEngineer
+
+engineer = (
+    FeatureEngineer("data/work/raw.duckdb")
+    .set(create=True, preserve_order=True)
+    .load_parquet(
+        {
+            "train_v1": "data/raw/train.parquet",
+            "train_v2": "data/raw/train_v2.parquet",
+        }
+    )
+    .concat_tables(
+        ("train_v1", "train_v2"),
+        "train",
+        key="msno",
+        prefer="last",
+        remove_src=True,
+    )
+    .create_unique_id(
+        [("train", "msno")],
+        id_map="user_id_map",
+        id_col="user_id",
+        remove_src_col=True,
+        id_type=int,
+    )
+    .summary()
+)
+```
+
+Use `concat_tables()` for versioned datasets with the same schema.
+`merge_table()` is a horizontal SQL join and fails when non-key column names
+overlap; it must not be used as a substitute for v1/v2 concatenation.
+`create_unique_id()` orders the full source-key domain before assigning integer
+IDs. String IDs use a deterministic digest rather than random UUIDs.
+
+Column operations support explicit table selection or `tables="all"`:
+
+```python
+engineer = (
+    engineer
+    .rename_col(("members",), map=[("bd", "age")])
+    .remove_col(("members",), cols=("age",))
+    .duplicate_col(("members",), cols=("city",), suffix="_copy")
+    .map(
+        tables=("members",),
+        cols=("gender", "city"),
+        func=lambda gender, city: (
+            -1 if gender is None else (0 if gender == "male" else 1),
+            city,
+        ),
+        return_types=("BIGINT", "BIGINT"),
+    )
+    .format_datetime(
+        tables=("members",),
+        cols=("registration_init_time",),
+        format="%Y%m%d",
+    )
+    .sql("CREATE TABLE selected_members AS SELECT * FROM members")
+    .table_summary(("members", "selected_members"))
+    .export(db_path="data/work/merged.duckdb")
+)
+```
+
+When tables are explicitly listed, a missing column is an error. With
+`tables="all"`, relations without the requested column are skipped. Multi-column
+`map()` requires explicit `return_types` whenever output types change. Its
+callable must be deterministic because DuckDB may reuse pure UDF results.
+
+`preserve_order=True` enables DuckDB's `preserve_insertion_order` setting. It
+does not replace `ORDER BY` and cannot guarantee a semantic row order after a
+join, aggregation, or explicit sort. Reproducible exports therefore still sort
+their output explicitly.
+
 ## Executable composition root
 
 `src/main.py` contains the same granular feature sequence as executable Python
@@ -91,6 +171,7 @@ instead of hiding it behind the pipeline runner:
 ```bash
 uv run python src/main.py
 uv run python src/main.py --config configs/pipeline.toml
+uv run python src/main.py --temp-db data/work/features-experiment.duckdb
 uv run python src/main.py --output data/processed/experimental_ml_features.parquet
 ```
 
@@ -102,6 +183,11 @@ stage manifest. Produce the canonical `data/processed/ml_features.parquet` with
 database must already contain the merge and transaction-sequence tables; raw
 ingest, merge, filters, and sequence construction remain owned by the pipeline
 runner.
+
+`--temp-db` atomically copies that existing work database and continues every
+subsequent chain operation on the copy. Existing destinations require
+`--overwrite-temp`. `src/main.py` emits pre/post table summaries by default;
+`--no-summary` suppresses them.
 
 The pre-refactor source tree is preserved under
 `.deprecated/src-legacy-2026-08-06/`. Active orchestration must not import from
