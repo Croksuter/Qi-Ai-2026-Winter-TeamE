@@ -163,6 +163,29 @@ does not replace `ORDER BY` and cannot guarantee a semantic row order after a
 join, aggregation, or explicit sort. Reproducible exports therefore still sort
 their output explicitly.
 
+## Target-style raw preparation entrypoint
+
+`src/main_target.py` is an executable example of the general transform chain.
+It reads the canonical files from `data/raw/*.parquet`; it does not expect or
+create `data/raw/kkbox.duckdb`.
+
+```bash
+uv run python src/main_target.py --no-summary
+uv run python src/main_target.py \
+  --work-db data/work/main-target.duckdb \
+  --output-db data/work/kkbox.merged.duckdb
+```
+
+The default work database is `data/work/main-target.duckdb`. The final database
+copy is `data/work/kkbox.merged.duckdb`; rerunning when that output exists
+requires `--force`. The source paths are resolved from `configs/pipeline.toml`
+and therefore do not depend on the shell's current directory.
+
+This target entrypoint prepares merged, common-user relational tables for
+experimentation. It does not replace the canonical pipeline's churn-transition
+filtering, transaction-sequence stages, feature manifest, or final verification
+gate. Use `uv run kkbox pipeline run` for canonical model input production.
+
 ## Executable composition root
 
 `src/main.py` contains the same granular feature sequence as executable Python

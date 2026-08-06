@@ -623,7 +623,7 @@ blockers record the commit and verification that resolved them.
   `src/kkbox/feature_engineering.py:457` enforces row count, uniqueness, NULL, reference count, and
   bidirectional user-set equality before the next method can run.
 - Verification: `tests/test_feature_engineering.py:101` proves a malformed first output raises
-  `FeatureEngineeringError` without invoking the downstream history step; the full suite reports 57
+  `FeatureEngineeringError` without invoking the downstream history step; the full suite reports 59
   passing tests.
 
 ## KKBOX-AUD-045 — New composition root made historical audit paths ambiguous
@@ -639,7 +639,7 @@ blockers record the commit and verification that resolved them.
 - Resolution: repoint every historical `main.py` and `feature-engineer-for-ml.py` citation to the
   immutable `.deprecated/src-legacy-2026-08-06/` snapshot.
 - Verification: repository search leaves active `src/main.py` references only for the new composition
-  root and its direct-execution tests; the full suite reports 57 passing tests.
+  root and its direct-execution tests; the full suite reports 59 passing tests.
 
 ## KKBOX-AUD-046 — Direct feature export inherited physical table row order
 
@@ -654,7 +654,7 @@ blockers record the commit and verification that resolved them.
 - Resolution: `src/kkbox/feature_engineering.py:319` exports from
   `SELECT * FROM ml_features ORDER BY ALL` before the atomic file replacement.
 - Verification: `tests/test_feature_engineering.py:144` inserts users in reverse order and verifies
-  that direct Parquet output is ordered by `user_id`; the full suite reports 57 passing tests.
+  that direct Parquet output is ordered by `user_id`; the full suite reports 59 passing tests.
 
 ## KKBOX-AUD-047 — Direct entrypoint could bypass the canonical stage manifest
 
@@ -775,3 +775,41 @@ blockers record the commit and verification that resolved them.
   lookup dictionary or opening a write transaction.
 - Verification: `tests/test_database_transforms.py:189` proves the duplicate mapping raises and the
   original table remains byte-for-byte logically unchanged.
+
+## KKBOX-AUD-054 — Target entrypoint expected a nonexistent raw DuckDB
+
+- Severity: High
+- Status: resolved
+- Evidence: direct execution failed in `set()` because the initial target reference used
+  cwd-relative `../data/raw/kkbox.duckdb`, while `docs/data-layout.md` defines
+  `data/raw/*.parquet` as the canonical source layer and no raw DuckDB exists there.
+- Risk: the advertised fluent example could never start from a valid migrated checkout. Changing
+  only `../data` to `data` would still fail because it would continue to require the retired raw DB
+  representation.
+- Reproduction: from the repository root, run the initial `src/main_target.py`; `Path("../data")`
+  resolves outside the repository and `FeatureEngineer.set()` raises `source database does not
+  exist`.
+- Resolution: `src/main_target.py:44` derives every raw path from `PipelineConfig`, and
+  `src/main_target.py:54` initializes a dedicated work DB before registering the seven canonical
+  Parquet inputs. Default work/output paths are anchored to the resolved project root.
+- Verification: `tests/test_main_target_entrypoint.py:32` creates seven tiny canonical Parquet
+  sources, runs the entire target chain, and verifies stable IDs, v2 train precedence, date/gender
+  conversion, and the exported DuckDB. CLI help runs without opening the large production data.
+
+## KKBOX-AUD-055 — Target output collision was detected after expensive processing
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the first corrected target chain delegated output collision detection to the final
+  `export_database()` call, after raw summaries, merges, ID mapping, intersection, and conversion had
+  already processed the large datasets.
+- Risk: a rerun without `--force` could spend hours and substantial temporary storage only to fail
+  because `kkbox.merged.duckdb` already existed. A caller could also accidentally place mutable work
+  or output state inside the immutable `data/raw` layer.
+- Reproduction: create the output DB path, invoke the initial corrected target entrypoint without
+  `--force`, and observe that the collision is reached only after the preceding chain completes.
+- Resolution: `src/main_target.py:31` validates distinct work/output paths, rejects both paths inside
+  canonical `raw_dir`, and checks output collision before constructing `FeatureEngineer` or reading
+  any Parquet source.
+- Verification: `tests/test_main_target_entrypoint.py:128` supplies an incomplete config deliberately
+  and proves all three unsafe path cases fail during preflight, before source configuration is read.
