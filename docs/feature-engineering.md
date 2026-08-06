@@ -1,30 +1,39 @@
 # Chainable feature engineering
 
-The active API exposes every feature table as an atomic chain step:
+The active API exposes reusable database operations. Domain-specific feature
+functions are supplied to the generic `apply()` method with explicit table and
+key contracts:
 
 ```python
 from kkbox import FeatureEngineer
+from kkbox._legacy import feature_steps
 
 (
     FeatureEngineer(db_path="data/work/kkbox.duckdb")
-    .last_transaction()
-    .membership_history()
-    .filter_logs()
-    .log_features()
-    .transaction_features()
-    .member_features()
-    .assemble()
-    .validate()
+    .apply(
+        feature_steps.create_user_last_txn,
+        requires=("members_merge", "transactions_seq"),
+        produces="user_last_txn",
+        key="user_id",
+        reference_table="members_merge",
+    )
+    .apply(
+        feature_steps.validate_ml_features,
+        requires="ml_features",
+    )
     .export("data/processed/ml_features.parquet")
 )
 ```
 
-Every method returns the same `FeatureEngineer` instance. Missing input tables,
-missing outputs, and empty outputs fail at the stage boundary. `run()` executes
-the full chain through validation when a custom subset is not needed. The
-coarser `build_user_context()`, `build_log_features()`,
-`build_transaction_features()`, and `build_member_features()` methods remain as
-convenience groups.
+Every method returns the same `FeatureEngineer` instance. `apply()` passes the
+active path as `db_path`, forwards optional `kwargs`, checks every `requires`
+table before execution, and checks every `produces` table afterward. Outputs
+are non-empty by default. `key` rejects NULL or duplicate keys;
+`reference_table` additionally requires exact key-set parity.
+
+`FeatureEngineer` intentionally has no `last_transaction()`, `assemble()`,
+`validate()`, `run()`, or other KKBox-specific orchestration methods. The
+composition root owns domain order while the fluent class remains reusable.
 
 ## Per-method observability
 
@@ -215,10 +224,30 @@ experimentation. It does not replace the canonical pipeline's churn-transition
 filtering, transaction-sequence stages, feature manifest, or final verification
 gate. Use `uv run kkbox pipeline run` for canonical model input production.
 
+## Migrated feature entrypoint
+
+`src/main_migrated.py` is the direct, no-CLI composition of the historical ML
+feature sequence. It expresses all eight domain steps through generic `apply()`
+calls, then atomically exports only `ml_features`:
+
+```bash
+uv run python src/main_migrated.py
+```
+
+The script works in-place on `data/work/kkbox.duckdb`. It does not copy or
+re-export the complete DuckDB, so its additional persistent output is only
+`data/processed/ml_features.migrated.parquet`. This separate research artifact
+cannot silently replace the manifest-backed canonical `ml_features.parquet`.
+The work DB must already contain
+`members_merge`, `transactions_seq`, and `user_logs_merge`; missing prerequisites
+fail before the corresponding callable runs. This research entrypoint does not
+write canonical stage manifests. Use the pipeline runner when manifest-backed
+production output is required.
+
 ## Executable composition root
 
-`src/main.py` contains the same granular feature sequence as executable Python
-instead of hiding it behind the pipeline runner:
+`src/main.py` contains the same generic `apply()` sequence behind configurable
+CLI options:
 
 ```bash
 uv run python src/main.py

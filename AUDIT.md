@@ -1008,3 +1008,60 @@ blockers record the commit and verification that resolved them.
 - Verification: `tests/test_main_target_entrypoint.py` executes the exact target, verifies all four
   merged relations and their values, and now also checks representative method logs. The dedicated
   reviewer identified the drift before commit.
+
+## KKBOX-AUD-067 — FeatureEngineer encoded one KKBox workflow as methods
+
+- Severity: Medium
+- Status: resolved
+- Evidence: `FeatureEngineer` exposed `last_transaction()`, `membership_history()`, `filter_logs()`,
+  `assemble()`, `validate()`, `run()`, and grouped `build_*()` methods. Each method hard-coded one
+  historical function, input table names, output table name, and user-grain policy.
+- Risk: the fluent API looked reusable but could only express one research workflow. Changing a
+  table name or inserting a new feature function required editing the class, its operation-scope
+  switch, every convenience method, and all callers in parallel.
+- Reproduction: before this migration, attempt to run an arbitrary database callable with explicit
+  required/output tables and key parity; no generic method could represent that contract.
+- Resolution: `src/kkbox/feature_engineering.py:46` replaces every domain-specific feature method
+  with `apply(function, requires, produces, kwargs, key, reference_table, ...)`. The class now owns
+  reusable precondition, output, non-empty, key-uniqueness, reference-key parity, logging, and error
+  boundaries; domain order lives in composition roots. The former hard-coded user-grain helper is
+  generalized at `src/kkbox/feature_engineering.py:463`.
+- Verification: `tests/test_feature_engineering.py:39` covers callable arguments, input/output
+  contracts, validation-only calls, structured target logs, and key parity. Line 144 proves the old
+  domain methods are absent. `tests/test_main_migrated_entrypoint.py` verifies the eight-step legacy
+  order is expressed only through `apply()` and does not copy the complete database.
+
+## KKBOX-AUD-068 — Migrated direct entrypoint could stale the feature manifest
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the first `src/main_migrated.py` revision unconditionally exported to the canonical
+  `data/processed/ml_features.parquet`, but the direct script does not write
+  `manifests/stages/features.json`.
+- Risk: a research run could replace the canonical Parquet while leaving the manifest's input hash,
+  row count, schema, and content fingerprint tied to the previous artifact.
+- Reproduction: run the initial migrated entrypoint after a manifest-backed feature stage, then
+  compare the resulting Parquet fingerprint with `features.json`.
+- Resolution: the direct composition now exports to the isolated research artifact
+  `data/processed/ml_features.migrated.parquet`. Only the canonical pipeline owns
+  `ml_features.parquet` and its stage manifest.
+- Verification: `tests/test_main_migrated_entrypoint.py:134` asserts the isolated output path, and
+  `docs/feature-engineering.md:239` distinguishes the research artifact from canonical output.
+
+## KKBOX-AUD-069 — Canonical pipeline feature contracts lacked direct regression coverage
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the eight generic `apply()` contracts are intentionally visible in `src/main.py`,
+  `src/main_migrated.py`, and `src/kkbox/pipeline.py`, but only the two direct entrypoints originally
+  had sequence tests.
+- Risk: a `requires`, `produces`, key, reference table, or function-order edit in `_run_features()`
+  could diverge from the reviewed feature process while entrypoint tests still passed.
+- Reproduction: change one `_run_features()` contract before this fix and run the former suite; no
+  test compared the canonical pipeline chain with the expected eight contracts.
+- Resolution: `tests/test_pipeline.py:291` now replaces only the execution boundary and asserts every
+  function and complete contract dictionary passed by `_run_features()`. The direct chains remain
+  explicit for research readability instead of introducing a domain-specific FeatureEngineer method.
+- Verification: the focused pipeline regression test and the full migration-scoped suite pass.
+  The dedicated migration reviewer rechecked both resolved findings and approved the batch with no
+  remaining Blocker, High, or Medium finding.

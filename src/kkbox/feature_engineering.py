@@ -11,10 +11,9 @@ from uuid import uuid4
 
 import duckdb
 
-from kkbox._legacy import feature_steps
+from kkbox._legacy.feature_steps import FeatureValidationError
 from kkbox.transforms import DuckDBTransformer, DuckDBTransformError, _observed
 
-FeatureValidationError = feature_steps.FeatureValidationError
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -23,21 +22,8 @@ class FeatureEngineeringError(DuckDBTransformError):
 
 
 class FeatureEngineer(DuckDBTransformer):
-    """Build ML features through explicit, chainable stages.
+    """Compose reusable table, callable, filter, map, and export operations."""
 
-    The object stores orchestration state only.  Every calculation remains in
-    DuckDB, and every public stage returns ``self`` so callers can compose only
-    the stages they need.
-    """
-
-    USER_GRAIN_TABLES = (
-        "user_last_txn",
-        "user_membership_history",
-        "user_logs_features",
-        "transactions_features",
-        "members_features",
-        "ml_features",
-    )
     error_type = FeatureEngineeringError
     protected_columns = frozenset({"user_id"})
 
@@ -56,100 +42,56 @@ class FeatureEngineer(DuckDBTransformer):
             progress_interval=progress_interval,
         )
 
-    def build_user_context(self) -> Self:
-        """Build the last-transaction and membership-history tables."""
-
-        return self.last_transaction().membership_history()
-
-    def build_log_features(self) -> Self:
-        """Restrict activity logs to membership windows and aggregate them."""
-
-        return self.filter_logs().log_features()
-
     @_observed
-    def last_transaction(self) -> Self:
-        """Build only the per-user last-transaction table."""
+    def apply(
+        self,
+        function: Callable[..., object],
+        *,
+        requires: str | Sequence[str] = (),
+        produces: str | Sequence[str] = (),
+        kwargs: Mapping[str, Any] | None = None,
+        key: str | None = None,
+        reference_table: str | None = None,
+        require_rows: bool = True,
+        name: str | None = None,
+    ) -> Self:
+        """Run a database callable under explicit input and output contracts.
 
-        return self._run_step(
-            "user_last_txn",
-            feature_steps.create_user_last_txn,
-            ("members_merge", "transactions_seq"),
-        )
+        The callable receives the active database path as ``db_path`` plus
+        ``kwargs``. Produced tables can optionally be checked for one non-NULL
+        row per ``key`` and exact key-set equality with ``reference_table``.
+        """
 
-    @_observed
-    def membership_history(self) -> Self:
-        """Build only the per-user membership-history table."""
+        if not callable(function):
+            raise FeatureEngineeringError("apply requires a callable function")
+        required_tables = self._normalize_table_contract(requires)
+        produced_tables = self._normalize_table_contract(produces)
+        if reference_table is not None:
+            self._quote_identifier(reference_table)
+            required_tables = self._deduplicate_names(
+                *required_tables,
+                reference_table,
+            )
+        if reference_table is not None and key is None:
+            raise FeatureEngineeringError("reference_table requires a key")
+        if key is not None and not produced_tables:
+            raise FeatureEngineeringError("key validation requires produced tables")
+        if key is not None:
+            self._quote_identifier(key)
 
-        return self._run_step(
-            "user_membership_history",
-            feature_steps.create_user_membership_history,
-            ("members_merge", "transactions_seq"),
-        )
+        arguments = dict(kwargs or {})
+        if "db_path" in arguments:
+            raise FeatureEngineeringError("apply kwargs cannot override db_path")
+        self._require_tables(required_tables)
+        function(db_path=str(self.db_path), **arguments)
+        self._require_tables(produced_tables, require_rows=require_rows)
+        if key is not None:
+            for table in produced_tables:
+                self._assert_key_grain(table, key, reference_table)
 
-    @_observed
-    def filter_logs(self) -> Self:
-        """Restrict raw user logs to each user's observation window."""
-
-        return self._run_step(
-            "user_logs_filtered",
-            feature_steps.create_user_logs_filtered,
-            ("user_logs_merge", "user_last_txn"),
-        )
-
-    @_observed
-    def log_features(self) -> Self:
-        """Aggregate only the user-log feature table."""
-
-        return self._run_step(
-            "user_logs_features",
-            feature_steps.create_user_logs_features,
-            ("user_last_txn", "user_logs_filtered"),
-        )
-
-    def build_transaction_features(self) -> Self:
-        """Aggregate deterministic transaction-sequence features."""
-
-        return self.transaction_features()
-
-    @_observed
-    def transaction_features(self) -> Self:
-        """Build only the transaction feature table."""
-
-        return self._run_step(
-            "transactions_features",
-            feature_steps.create_transactions_features,
-            ("user_last_txn", "user_membership_history", "transactions_seq"),
-        )
-
-    def build_member_features(self) -> Self:
-        """Build member registration and plan-duration features."""
-
-        return self.member_features()
-
-    @_observed
-    def member_features(self) -> Self:
-        """Build only the member feature table."""
-
-        return self._run_step(
-            "members_features",
-            feature_steps.create_members_features,
-            ("members_merge", "transactions_seq"),
-        )
-
-    @_observed
-    def assemble(self) -> Self:
-        """Join component features into the canonical ``ml_features`` table."""
-
-        return self._run_step(
-            "ml_features",
-            feature_steps.create_ml_features,
-            (
-                "members_merge",
-                "user_logs_features",
-                "transactions_features",
-                "members_features",
-            ),
-        )
+        step_name = name or getattr(function, "__name__", type(function).__name__)
+        self._completed_steps.append(step_name)
+        return self
 
     @_observed
     def filter(
@@ -301,15 +243,6 @@ class FeatureEngineer(DuckDBTransformer):
         return self
 
     @_observed
-    def validate(self) -> Self:
-        """Validate schema, null, range, and finite-value contracts."""
-
-        self._require_tables(("ml_features",))
-        feature_steps.validate_ml_features(db_path=str(self.db_path))
-        self._completed_steps.append("validate")
-        return self
-
-    @_observed
     def export(
         self,
         output_path: str | Path | None = None,
@@ -348,66 +281,31 @@ class FeatureEngineer(DuckDBTransformer):
         self._completed_steps.append("export")
         return self
 
-    def run(self) -> Self:
-        """Run and validate the complete feature-engineering chain."""
-
-        return (
-            self.last_transaction()
-            .membership_history()
-            .filter_logs()
-            .log_features()
-            .transaction_features()
-            .member_features()
-            .assemble()
-            .validate()
-        )
-
     def _operation_scope(
         self,
         operation: str,
         arguments: Mapping[str, Any],
     ) -> dict[str, Any]:
-        stages: dict[str, tuple[str, tuple[str, ...]]] = {
-            "last_transaction": (
-                "user_last_txn",
-                ("members_merge", "transactions_seq"),
-            ),
-            "membership_history": (
-                "user_membership_history",
-                ("members_merge", "transactions_seq"),
-            ),
-            "filter_logs": (
-                "user_logs_filtered",
-                ("user_logs_merge", "user_last_txn"),
-            ),
-            "log_features": (
-                "user_logs_features",
-                ("user_last_txn", "user_logs_filtered"),
-            ),
-            "transaction_features": (
-                "transactions_features",
-                ("user_last_txn", "user_membership_history", "transactions_seq"),
-            ),
-            "member_features": (
-                "members_features",
-                ("members_merge", "transactions_seq"),
-            ),
-            "assemble": (
-                "ml_features",
-                (
-                    "members_merge",
-                    "user_logs_features",
-                    "transactions_features",
-                    "members_features",
-                ),
-            ),
-        }
-        if operation in stages:
-            output, required = stages[operation]
+        if operation == "apply":
+            required = self._normalize_table_contract(arguments.get("requires", ()))
+            produced = self._normalize_table_contract(arguments.get("produces", ()))
+            reference_table = arguments.get("reference_table")
+            tables = self._deduplicate_names(
+                *required,
+                *produced,
+                "" if reference_table is None else str(reference_table),
+            )
+            key = arguments.get("key")
+            function = arguments.get("function")
+            step_name = arguments.get("name") or getattr(
+                function,
+                "__name__",
+                type(function).__name__,
+            )
             return {
-                "tables": self._deduplicate_names(*required, output),
-                "columns": (),
-                "destination": output,
+                "tables": tables,
+                "columns": () if key is None else (str(key),),
+                "destination": ",".join(produced) or str(step_name),
             }
         if operation == "filter":
             return {
@@ -437,8 +335,6 @@ class FeatureEngineer(DuckDBTransformer):
                     "" if feature is None else str(feature),
                 )
             return {"tables": tables, "columns": columns, "destination": None}
-        if operation == "validate":
-            return {"tables": ("ml_features",), "columns": (), "destination": None}
         if operation == "export":
             database_output = arguments.get("db_path")
             return {
@@ -447,20 +343,6 @@ class FeatureEngineer(DuckDBTransformer):
                 "destination": str(database_output or arguments.get("output_path")),
             }
         return super()._operation_scope(operation, arguments)
-
-    def _run_step(
-        self,
-        output_table: str,
-        function: Callable[..., None],
-        required_tables: tuple[str, ...],
-    ) -> Self:
-        self._require_tables(required_tables)
-        function(db_path=str(self.db_path), dry_run=False)
-        self._require_tables((output_table,), require_rows=True)
-        if output_table in self.USER_GRAIN_TABLES:
-            self._assert_user_grain(output_table)
-        self._completed_steps.append(output_table)
-        return self
 
     def _replace_table(
         self,
@@ -491,6 +373,21 @@ class FeatureEngineer(DuckDBTransformer):
             connection.execute("ROLLBACK")
             raise
         return row_count
+
+    @staticmethod
+    def _normalize_table_contract(
+        tables: str | Sequence[str] | object,
+    ) -> tuple[str, ...]:
+        if isinstance(tables, str):
+            normalized = (tables,)
+        elif isinstance(tables, Sequence):
+            normalized = tuple(str(table) for table in tables)
+        else:
+            raise FeatureEngineeringError("table contract must be a name or sequence")
+        normalized = FeatureEngineer._deduplicate_names(*normalized)
+        for table in normalized:
+            FeatureEngineer._quote_identifier(table)
+        return normalized
 
     @staticmethod
     def _normalize_columns(
@@ -563,41 +460,52 @@ class FeatureEngineer(DuckDBTransformer):
         finally:
             connection.close()
 
-    def _assert_user_grain(self, table: str, reference_table: str = "members_merge") -> None:
-        """Require one feature row for every reference user and no extra users."""
+    def _assert_key_grain(
+        self,
+        table: str,
+        key: str,
+        reference_table: str | None,
+    ) -> None:
+        """Require one row per non-NULL key and optional reference-key parity."""
 
+        table_sql = self._quote_identifier(table)
+        key_sql = self._quote_identifier(key)
         connection = duckdb.connect(str(self.db_path), read_only=True)
         try:
-            row_count, unique_users, null_users = connection.execute(
-                f'SELECT count(*), count(DISTINCT user_id), '
-                f'count(*) FILTER (WHERE user_id IS NULL) FROM "{table}"'
+            row_count, unique_keys, null_keys = connection.execute(
+                f"SELECT count(*), count(DISTINCT {key_sql}), "
+                f"count(*) FILTER (WHERE {key_sql} IS NULL) FROM {table_sql}"
             ).fetchone()
-            reference_users = connection.execute(
-                f'SELECT count(DISTINCT user_id) FROM "{reference_table}"'
-            ).fetchone()[0]
-            has_set_difference = connection.execute(
-                "SELECT EXISTS ("
-                "SELECT * FROM ("
-                f'(SELECT DISTINCT user_id FROM "{reference_table}" '
-                f'EXCEPT SELECT DISTINCT user_id FROM "{table}") '
-                "UNION ALL "
-                f'(SELECT DISTINCT user_id FROM "{table}" '
-                f'EXCEPT SELECT DISTINCT user_id FROM "{reference_table}")'
-                ") AS differences)"
-            ).fetchone()[0]
+            reference_keys = unique_keys
+            has_set_difference = False
+            if reference_table is not None:
+                reference_sql = self._quote_identifier(reference_table)
+                reference_keys = connection.execute(
+                    f"SELECT count(DISTINCT {key_sql}) FROM {reference_sql}"
+                ).fetchone()[0]
+                has_set_difference = connection.execute(
+                    "SELECT EXISTS (SELECT * FROM ("
+                    f"(SELECT DISTINCT {key_sql} FROM {reference_sql} "
+                    f"EXCEPT SELECT DISTINCT {key_sql} FROM {table_sql}) "
+                    "UNION ALL "
+                    f"(SELECT DISTINCT {key_sql} FROM {table_sql} "
+                    f"EXCEPT SELECT DISTINCT {key_sql} FROM {reference_sql})"
+                    ") AS differences)"
+                ).fetchone()[0]
         finally:
             connection.close()
 
         if (
-            null_users
-            or row_count != unique_users
-            or unique_users != reference_users
+            null_keys
+            or row_count != unique_keys
+            or unique_keys != reference_keys
             or has_set_difference
         ):
             raise FeatureEngineeringError(
-                f"feature user grain failed for {table}: rows={row_count}, "
-                f"unique_users={unique_users}, null_users={null_users}, "
-                f"reference_users={reference_users}, set_difference={has_set_difference}"
+                f"key grain failed for {table}.{key}: rows={row_count}, "
+                f"unique_keys={unique_keys}, null_keys={null_keys}, "
+                f"reference_keys={reference_keys}, "
+                f"set_difference={has_set_difference}"
             )
 
 

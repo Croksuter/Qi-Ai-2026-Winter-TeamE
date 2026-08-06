@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from kkbox import FeatureEngineer
+from kkbox._legacy import feature_steps
 from kkbox.config import PipelineConfig
 
 
@@ -29,14 +30,66 @@ def build_ml_features(
             overwrite=overwrite_temp,
         )
         .summary(emit=emit_summary)
-        .last_transaction()
-        .membership_history()
-        .filter_logs()
-        .log_features()
-        .transaction_features()
-        .member_features()
-        .assemble()
-        .validate()
+        .apply(
+            feature_steps.create_user_last_txn,
+            requires=("members_merge", "transactions_seq"),
+            produces="user_last_txn",
+            key="user_id",
+            reference_table="members_merge",
+        )
+        .apply(
+            feature_steps.create_user_membership_history,
+            requires=("members_merge", "transactions_seq"),
+            produces="user_membership_history",
+            key="user_id",
+            reference_table="members_merge",
+        )
+        .apply(
+            feature_steps.create_user_logs_filtered,
+            requires=("user_logs_merge", "user_last_txn"),
+            produces="user_logs_filtered",
+        )
+        .apply(
+            feature_steps.create_user_logs_features,
+            requires=("user_last_txn", "user_logs_filtered"),
+            produces="user_logs_features",
+            key="user_id",
+            reference_table="members_merge",
+        )
+        .apply(
+            feature_steps.create_transactions_features,
+            requires=(
+                "user_last_txn",
+                "user_membership_history",
+                "transactions_seq",
+            ),
+            produces="transactions_features",
+            key="user_id",
+            reference_table="members_merge",
+        )
+        .apply(
+            feature_steps.create_members_features,
+            requires=("members_merge", "transactions_seq"),
+            produces="members_features",
+            key="user_id",
+            reference_table="members_merge",
+        )
+        .apply(
+            feature_steps.create_ml_features,
+            requires=(
+                "members_merge",
+                "user_logs_features",
+                "transactions_features",
+                "members_features",
+            ),
+            produces="ml_features",
+            key="user_id",
+            reference_table="members_merge",
+        )
+        .apply(
+            feature_steps.validate_ml_features,
+            requires="ml_features",
+        )
         .table_summary(("ml_features",), emit=emit_summary)
     )
     if output_path is not None:

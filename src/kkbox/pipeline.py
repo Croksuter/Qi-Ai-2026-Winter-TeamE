@@ -637,14 +637,66 @@ def _run_features(config: PipelineConfig) -> None:
     try:
         (
             FeatureEngineer(config.work_db)
-            .last_transaction()
-            .membership_history()
-            .filter_logs()
-            .log_features()
-            .transaction_features()
-            .member_features()
-            .assemble()
-            .validate()
+            .apply(
+                legacy_feature_steps.create_user_last_txn,
+                requires=("members_merge", "transactions_seq"),
+                produces="user_last_txn",
+                key="user_id",
+                reference_table="members_merge",
+            )
+            .apply(
+                legacy_feature_steps.create_user_membership_history,
+                requires=("members_merge", "transactions_seq"),
+                produces="user_membership_history",
+                key="user_id",
+                reference_table="members_merge",
+            )
+            .apply(
+                legacy_feature_steps.create_user_logs_filtered,
+                requires=("user_logs_merge", "user_last_txn"),
+                produces="user_logs_filtered",
+            )
+            .apply(
+                legacy_feature_steps.create_user_logs_features,
+                requires=("user_last_txn", "user_logs_filtered"),
+                produces="user_logs_features",
+                key="user_id",
+                reference_table="members_merge",
+            )
+            .apply(
+                legacy_feature_steps.create_transactions_features,
+                requires=(
+                    "user_last_txn",
+                    "user_membership_history",
+                    "transactions_seq",
+                ),
+                produces="transactions_features",
+                key="user_id",
+                reference_table="members_merge",
+            )
+            .apply(
+                legacy_feature_steps.create_members_features,
+                requires=("members_merge", "transactions_seq"),
+                produces="members_features",
+                key="user_id",
+                reference_table="members_merge",
+            )
+            .apply(
+                legacy_feature_steps.create_ml_features,
+                requires=(
+                    "members_merge",
+                    "user_logs_features",
+                    "transactions_features",
+                    "members_features",
+                ),
+                produces="ml_features",
+                key="user_id",
+                reference_table="members_merge",
+            )
+            .apply(
+                legacy_feature_steps.validate_ml_features,
+                requires="ml_features",
+            )
         )
     except (FeatureEngineeringError, FeatureValidationError) as error:
         raise PipelineError(str(error)) from error

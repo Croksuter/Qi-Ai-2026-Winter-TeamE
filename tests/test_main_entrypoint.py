@@ -40,7 +40,7 @@ def test_build_ml_features_uses_granular_chain_and_optional_export(monkeypatch, 
     engineer = module.build_ml_features(db_path, output_path=output_path)
 
     assert isinstance(engineer, FakeFeatureEngineer)
-    assert calls == [
+    assert calls[:3] == [
         ("init", db_path),
         (
             "set",
@@ -48,14 +48,30 @@ def test_build_ml_features_uses_granular_chain_and_optional_export(monkeypatch, 
             {"temp_db_path": None, "preserve_order": True, "overwrite": False},
         ),
         ("summary", (), {"emit": False}),
-        ("last_transaction", (), {}),
-        ("membership_history", (), {}),
-        ("filter_logs", (), {}),
-        ("log_features", (), {}),
-        ("transaction_features", (), {}),
-        ("member_features", (), {}),
-        ("assemble", (), {}),
-        ("validate", (), {}),
+    ]
+    apply_calls = calls[3:11]
+    assert [call[0] for call in apply_calls] == ["apply"] * 8
+    assert [call[1][0] for call in apply_calls] == [
+        module.feature_steps.create_user_last_txn,
+        module.feature_steps.create_user_membership_history,
+        module.feature_steps.create_user_logs_filtered,
+        module.feature_steps.create_user_logs_features,
+        module.feature_steps.create_transactions_features,
+        module.feature_steps.create_members_features,
+        module.feature_steps.create_ml_features,
+        module.feature_steps.validate_ml_features,
+    ]
+    assert [call[2].get("produces") for call in apply_calls] == [
+        "user_last_txn",
+        "user_membership_history",
+        "user_logs_filtered",
+        "user_logs_features",
+        "transactions_features",
+        "members_features",
+        "ml_features",
+        None,
+    ]
+    assert calls[11:] == [
         ("table_summary", (("ml_features",),), {"emit": False}),
         ("export", (output_path,), {}),
     ]

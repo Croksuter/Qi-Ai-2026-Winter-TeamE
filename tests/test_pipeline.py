@@ -6,6 +6,7 @@ from pathlib import Path
 import duckdb
 import pytest
 
+import kkbox.pipeline as pipeline_module
 from kkbox.config import PipelineConfig
 from kkbox.pipeline import (
     PipelineError,
@@ -285,6 +286,100 @@ def test_transaction_windows_are_independent_of_physical_row_order(tmp_path: Pat
 def test_reversed_stage_range_fails_before_execution(tmp_path: Path) -> None:
     with pytest.raises(PipelineError, match="comes after"):
         run_pipeline(_config(tmp_path), from_stage="features", to_stage="merge")
+
+
+def test_feature_stage_uses_the_generic_apply_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
+
+    class FakeFeatureEngineer:
+        def __init__(self, db_path: Path) -> None:
+            calls.append(("init", (db_path,), {}))
+
+        def apply(self, *args: object, **kwargs: object) -> "FakeFeatureEngineer":
+            calls.append(("apply", args, kwargs))
+            return self
+
+    class FakeConnection:
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(pipeline_module, "FeatureEngineer", FakeFeatureEngineer)
+    monkeypatch.setattr(pipeline_module, "_require_tables", lambda *args: None)
+    monkeypatch.setattr(pipeline_module.duckdb, "connect", lambda *args: FakeConnection())
+    monkeypatch.setattr(pipeline_module, "_final_statistics", lambda *args: {})
+    monkeypatch.setattr(pipeline_module, "_export_table", lambda *args: {})
+    monkeypatch.setattr(pipeline_module, "_write_stage_manifest", lambda *args: None)
+
+    config = _config(tmp_path)
+    pipeline_module._run_features(config)
+
+    assert calls[0] == ("init", (config.work_db,), {})
+    apply_calls = calls[1:]
+    assert [call[1][0] for call in apply_calls] == [
+        pipeline_module.legacy_feature_steps.create_user_last_txn,
+        pipeline_module.legacy_feature_steps.create_user_membership_history,
+        pipeline_module.legacy_feature_steps.create_user_logs_filtered,
+        pipeline_module.legacy_feature_steps.create_user_logs_features,
+        pipeline_module.legacy_feature_steps.create_transactions_features,
+        pipeline_module.legacy_feature_steps.create_members_features,
+        pipeline_module.legacy_feature_steps.create_ml_features,
+        pipeline_module.legacy_feature_steps.validate_ml_features,
+    ]
+    assert [call[2] for call in apply_calls] == [
+        {
+            "requires": ("members_merge", "transactions_seq"),
+            "produces": "user_last_txn",
+            "key": "user_id",
+            "reference_table": "members_merge",
+        },
+        {
+            "requires": ("members_merge", "transactions_seq"),
+            "produces": "user_membership_history",
+            "key": "user_id",
+            "reference_table": "members_merge",
+        },
+        {
+            "requires": ("user_logs_merge", "user_last_txn"),
+            "produces": "user_logs_filtered",
+        },
+        {
+            "requires": ("user_last_txn", "user_logs_filtered"),
+            "produces": "user_logs_features",
+            "key": "user_id",
+            "reference_table": "members_merge",
+        },
+        {
+            "requires": (
+                "user_last_txn",
+                "user_membership_history",
+                "transactions_seq",
+            ),
+            "produces": "transactions_features",
+            "key": "user_id",
+            "reference_table": "members_merge",
+        },
+        {
+            "requires": ("members_merge", "transactions_seq"),
+            "produces": "members_features",
+            "key": "user_id",
+            "reference_table": "members_merge",
+        },
+        {
+            "requires": (
+                "members_merge",
+                "user_logs_features",
+                "transactions_features",
+                "members_features",
+            ),
+            "produces": "ml_features",
+            "key": "user_id",
+            "reference_table": "members_merge",
+        },
+        {"requires": "ml_features"},
+    ]
+    assert all(call[0] == "apply" for call in apply_calls)
 
 
 @pytest.mark.parametrize(
