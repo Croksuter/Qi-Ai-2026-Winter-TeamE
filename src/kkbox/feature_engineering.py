@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
+from uuid import uuid4
 
 import duckdb
 
 from kkbox._legacy import feature_steps
 
 FeatureValidationError = feature_steps.FeatureValidationError
+_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class FeatureEngineeringError(RuntimeError):
@@ -48,41 +51,56 @@ class FeatureEngineer:
     def build_user_context(self) -> Self:
         """Build the last-transaction and membership-history tables."""
 
-        return self._run_steps(
-            (
-                (
-                    "user_last_txn",
-                    feature_steps.create_user_last_txn,
-                    ("members_merge", "transactions_seq"),
-                ),
-                (
-                    "user_membership_history",
-                    feature_steps.create_user_membership_history,
-                    ("members_merge", "transactions_seq"),
-                ),
-            )
-        )
+        return self.last_transaction().membership_history()
 
     def build_log_features(self) -> Self:
         """Restrict activity logs to membership windows and aggregate them."""
 
-        return self._run_steps(
-            (
-                (
-                    "user_logs_filtered",
-                    feature_steps.create_user_logs_filtered,
-                    ("user_logs_merge", "user_last_txn"),
-                ),
-                (
-                    "user_logs_features",
-                    feature_steps.create_user_logs_features,
-                    ("user_last_txn", "user_logs_filtered"),
-                ),
-            )
+        return self.filter_logs().log_features()
+
+    def last_transaction(self) -> Self:
+        """Build only the per-user last-transaction table."""
+
+        return self._run_step(
+            "user_last_txn",
+            feature_steps.create_user_last_txn,
+            ("members_merge", "transactions_seq"),
+        )
+
+    def membership_history(self) -> Self:
+        """Build only the per-user membership-history table."""
+
+        return self._run_step(
+            "user_membership_history",
+            feature_steps.create_user_membership_history,
+            ("members_merge", "transactions_seq"),
+        )
+
+    def filter_logs(self) -> Self:
+        """Restrict raw user logs to each user's observation window."""
+
+        return self._run_step(
+            "user_logs_filtered",
+            feature_steps.create_user_logs_filtered,
+            ("user_logs_merge", "user_last_txn"),
+        )
+
+    def log_features(self) -> Self:
+        """Aggregate only the user-log feature table."""
+
+        return self._run_step(
+            "user_logs_features",
+            feature_steps.create_user_logs_features,
+            ("user_last_txn", "user_logs_filtered"),
         )
 
     def build_transaction_features(self) -> Self:
         """Aggregate deterministic transaction-sequence features."""
+
+        return self.transaction_features()
+
+    def transaction_features(self) -> Self:
+        """Build only the transaction feature table."""
 
         return self._run_step(
             "transactions_features",
@@ -92,6 +110,11 @@ class FeatureEngineer:
 
     def build_member_features(self) -> Self:
         """Build member registration and plan-duration features."""
+
+        return self.member_features()
+
+    def member_features(self) -> Self:
+        """Build only the member feature table."""
 
         return self._run_step(
             "members_features",
@@ -112,6 +135,123 @@ class FeatureEngineer:
                 "members_features",
             ),
         )
+
+    def filter(
+        self,
+        predicate: str | Callable[..., bool | None],
+        *,
+        inputs: str | tuple[str, ...] | list[str] | None = None,
+        table: str = "ml_features",
+        null_handling: Literal["default", "special"] = "default",
+        allow_empty: bool = False,
+    ) -> Self:
+        """Filter table rows with trusted SQL or a Python predicate.
+
+        Callable predicates receive the columns named by ``inputs``.  The
+        default NULL policy is NULL-in/NULL-out; use ``special`` when the
+        callable must receive or return ``None``.
+        """
+
+        table_sql = self._quote_identifier(table)
+        self._require_tables((table,))
+        connection = duckdb.connect(str(self.db_path))
+        try:
+            if isinstance(predicate, str):
+                if not predicate.strip():
+                    raise FeatureEngineeringError("filter predicate must not be empty")
+                if inputs is not None:
+                    raise FeatureEngineeringError("SQL filters do not accept callable inputs")
+                expression = predicate
+            elif callable(predicate):
+                columns = self._normalize_columns(inputs)
+                schema = self._table_schema(connection, table)
+                self._require_columns(schema, columns, table)
+                self._validate_null_handling(null_handling)
+                function_name = f"__kkbox_filter_{uuid4().hex}"
+                connection.create_function(
+                    function_name,
+                    predicate,
+                    [schema[column] for column in columns],
+                    "BOOLEAN",
+                    null_handling=null_handling,
+                    side_effects=False,
+                )
+                arguments = ", ".join(self._quote_identifier(column) for column in columns)
+                expression = f"{self._quote_identifier(function_name)}({arguments})"
+            else:
+                raise FeatureEngineeringError("filter predicate must be SQL or a callable")
+
+            select_sql = f"SELECT * FROM {table_sql} WHERE ({expression})"
+            self._replace_table(connection, table, select_sql, allow_empty=allow_empty)
+        except FeatureEngineeringError:
+            raise
+        except Exception as error:
+            raise FeatureEngineeringError(f"filter failed for {table}: {error}") from error
+        finally:
+            connection.close()
+
+        self._completed_steps.append(f"filter:{table}")
+        return self
+
+    def map(
+        self,
+        feature: str,
+        mapper: Callable[..., object],
+        *,
+        inputs: str | tuple[str, ...] | list[str],
+        return_type: str,
+        table: str = "ml_features",
+        overwrite: bool = False,
+        null_handling: Literal["default", "special"] = "default",
+    ) -> Self:
+        """Create or explicitly overwrite one feature with a Python callable."""
+
+        table_sql = self._quote_identifier(table)
+        feature_sql = self._quote_identifier(feature)
+        columns = self._normalize_columns(inputs)
+        self._require_tables((table,))
+        connection = duckdb.connect(str(self.db_path))
+        try:
+            schema = self._table_schema(connection, table)
+            self._require_columns(schema, columns, table)
+            if feature == "user_id":
+                raise FeatureEngineeringError("the user_id key cannot be mapped or overwritten")
+            if feature in schema and not overwrite:
+                raise FeatureEngineeringError(
+                    f"feature already exists in {table}: {feature}; pass overwrite=True"
+                )
+            self._validate_null_handling(null_handling)
+            function_name = f"__kkbox_map_{uuid4().hex}"
+            connection.create_function(
+                function_name,
+                mapper,
+                [schema[column] for column in columns],
+                return_type,
+                null_handling=null_handling,
+                side_effects=False,
+            )
+            arguments = ", ".join(self._quote_identifier(column) for column in columns)
+            expression = f"{self._quote_identifier(function_name)}({arguments})"
+            if feature in schema:
+                select_list = f"* REPLACE ({expression} AS {feature_sql})"
+            else:
+                select_list = f"*, {expression} AS {feature_sql}"
+            source_rows = connection.execute(f"SELECT count(*) FROM {table_sql}").fetchone()[0]
+            self._replace_table(
+                connection,
+                table,
+                f"SELECT {select_list} FROM {table_sql}",
+                expected_rows=source_rows,
+            )
+        except FeatureEngineeringError:
+            raise
+        except Exception as error:
+            raise FeatureEngineeringError(f"map failed for {table}.{feature}: {error}") from error
+        finally:
+            connection.close()
+
+        self._completed_steps.append(f"map:{table}.{feature}")
+        return self
 
     def validate(self) -> Self:
         """Validate schema, null, range, and finite-value contracts."""
@@ -146,24 +286,15 @@ class FeatureEngineer:
         """Run and validate the complete feature-engineering chain."""
 
         return (
-            self.build_user_context()
-            .build_log_features()
-            .build_transaction_features()
-            .build_member_features()
+            self.last_transaction()
+            .membership_history()
+            .filter_logs()
+            .log_features()
+            .transaction_features()
+            .member_features()
             .assemble()
             .validate()
         )
-
-    def _run_steps(
-        self,
-        steps: tuple[
-            tuple[str, Callable[..., None], tuple[str, ...]],
-            ...,
-        ],
-    ) -> Self:
-        for output_table, function, required_tables in steps:
-            self._run_step(output_table, function, required_tables)
-        return self
 
     def _run_step(
         self,
@@ -178,6 +309,86 @@ class FeatureEngineer:
             self._assert_user_grain(output_table)
         self._completed_steps.append(output_table)
         return self
+
+    def _replace_table(
+        self,
+        connection: duckdb.DuckDBPyConnection,
+        table: str,
+        select_sql: str,
+        *,
+        expected_rows: int | None = None,
+        allow_empty: bool = False,
+    ) -> int:
+        table_sql = self._quote_identifier(table)
+        staging = f"__kkbox_transform_{uuid4().hex}"
+        staging_sql = self._quote_identifier(staging)
+        connection.execute("BEGIN TRANSACTION")
+        try:
+            connection.execute(f"CREATE TABLE {staging_sql} AS {select_sql}")
+            row_count = connection.execute(f"SELECT count(*) FROM {staging_sql}").fetchone()[0]
+            if not allow_empty and row_count == 0:
+                raise FeatureEngineeringError(f"transform produced an empty table: {table}")
+            if expected_rows is not None and row_count != expected_rows:
+                raise FeatureEngineeringError(
+                    f"map changed row count for {table}: expected={expected_rows}, actual={row_count}"
+                )
+            connection.execute(f"DROP TABLE {table_sql}")
+            connection.execute(f"ALTER TABLE {staging_sql} RENAME TO {table_sql}")
+            connection.execute("COMMIT")
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise
+        return row_count
+
+    @staticmethod
+    def _normalize_columns(
+        columns: str | tuple[str, ...] | list[str] | None,
+    ) -> tuple[str, ...]:
+        if isinstance(columns, str):
+            normalized = (columns,)
+        elif columns is None:
+            normalized = ()
+        else:
+            normalized = tuple(columns)
+        if not normalized:
+            raise FeatureEngineeringError("callable transform requires at least one input column")
+        for column in normalized:
+            FeatureEngineer._quote_identifier(column)
+        return normalized
+
+    @staticmethod
+    def _quote_identifier(identifier: str) -> str:
+        if not _IDENTIFIER.fullmatch(identifier):
+            raise FeatureEngineeringError(f"invalid SQL identifier: {identifier!r}")
+        return f'"{identifier}"'
+
+    @staticmethod
+    def _table_schema(
+        connection: duckdb.DuckDBPyConnection,
+        table: str,
+    ) -> dict[str, str]:
+        table_sql = FeatureEngineer._quote_identifier(table)
+        return {
+            row[0]: row[1]
+            for row in connection.execute(f"DESCRIBE {table_sql}").fetchall()
+        }
+
+    @staticmethod
+    def _require_columns(
+        schema: dict[str, str],
+        columns: tuple[str, ...],
+        table: str,
+    ) -> None:
+        missing = sorted(set(columns) - schema.keys())
+        if missing:
+            raise FeatureEngineeringError(f"missing input columns in {table}: {missing}")
+
+    @staticmethod
+    def _validate_null_handling(value: str) -> None:
+        if value not in {"default", "special"}:
+            raise FeatureEngineeringError(
+                "null_handling must be either 'default' or 'special'"
+            )
 
     def _require_tables(self, tables: tuple[str, ...], *, require_rows: bool = False) -> None:
         if not self.db_path.is_file():

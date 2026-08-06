@@ -623,10 +623,12 @@ def _run_features(config: PipelineConfig) -> None:
     try:
         (
             FeatureEngineer(config.work_db)
-            .build_user_context()
-            .build_log_features()
-            .build_transaction_features()
-            .build_member_features()
+            .last_transaction()
+            .membership_history()
+            .filter_logs()
+            .log_features()
+            .transaction_features()
+            .member_features()
             .assemble()
             .validate()
         )

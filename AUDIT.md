@@ -602,9 +602,9 @@ blockers record the commit and verification that resolved them.
   invalid tables, and fail only after the expensive final assembly.
 - Reproduction: make `create_user_last_txn` emit two rows for one `user_id`; the initial chain invoked
   the membership-history step before reporting the malformed grain.
-- Resolution: `src/kkbox/feature_engineering.py:168` now checks every atomic output immediately, and
-  `src/kkbox/feature_engineering.py:203` enforces row count, uniqueness, NULL, reference count, and
+- Resolution: `src/kkbox/feature_engineering.py:299` now checks every atomic output immediately, and
+  `src/kkbox/feature_engineering.py:414` enforces row count, uniqueness, NULL, reference count, and
   bidirectional user-set equality before the next method can run.
-- Verification: `tests/test_feature_engineering.py:89` proves a malformed first output raises
-  `FeatureEngineeringError` without invoking the downstream history step; the full suite reports 36
+- Verification: `tests/test_feature_engineering.py:101` proves a malformed first output raises
+  `FeatureEngineeringError` without invoking the downstream history step; the full suite reports 41
   passing tests.
