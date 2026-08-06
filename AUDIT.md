@@ -789,12 +789,12 @@ blockers record the commit and verification that resolved them.
 - Reproduction: from the repository root, run the initial `src/main_target.py`; `Path("../data")`
   resolves outside the repository and `FeatureEngineer.set()` raises `source database does not
   exist`.
-- Resolution: the first fix derived every path from `PipelineConfig` and initialized a work DB from
-  the then-canonical Parquet inputs. `KKBOX-AUD-056` supersedes that intermediate representation:
-  `src/main_target.py:54` now copies the canonical raw DuckDB to its work path before mutation.
-- Verification: `tests/test_main_target_entrypoint.py:31` creates a nine-table canonical raw DuckDB,
-  runs the entire target chain, and verifies stable IDs, v2 train precedence, date/gender conversion,
-  and the sanitized exported DuckDB. CLI help runs without opening the production data.
+- Resolution: the first fix used `PipelineConfig`; `KKBOX-AUD-063` removes that unnecessary layer.
+  `src/main_target.py` now resolves fixed paths from `__file__` and directly copies the canonical raw
+  DuckDB to its work path before mutation.
+- Verification: `tests/test_main_target_entrypoint.py` creates a nine-table canonical raw DuckDB,
+  executes a copy of the direct script from another working directory, and verifies stable IDs, v2
+  train precedence, date/gender conversion, raw immutability, and the sanitized exported DuckDB.
 
 ## KKBOX-AUD-055 — Target output collision was detected after expensive processing
 
@@ -813,6 +813,8 @@ blockers record the commit and verification that resolved them.
   any Parquet source.
 - Verification: `tests/test_main_target_entrypoint.py:143` supplies an incomplete config deliberately
   and proves all three unsafe path cases fail during preflight, before source configuration is read.
+- Supersession: `KKBOX-AUD-063` removes the parameterized entrypoint. The direct example uses fixed,
+  script-relative raw/work paths and explicitly replaces only its two disposable work databases.
 
 ## KKBOX-AUD-056 — Canonical raw representation did not match the fluent entrypoint
 
@@ -932,3 +934,21 @@ blockers record the commit and verification that resolved them.
   and document `raw pack` separately as a one-time complete-Parquet migration command.
 - Verification: the normal command sequence no longer invokes pack; the recovery sequence explicitly
   orders `raw convert` before `raw pack` and documents the no-implicit-overwrite contract.
+
+## KKBOX-AUD-063 — Target example was expanded into a config-driven CLI
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the requested example was a short, visible `FeatureEngineer(...).set().concat_tables()`
+  chain. The migration replaced it with `PipelineConfig`, `argparse`, a builder function, path
+  parameters, and output policy flags that belong to the canonical pipeline runner.
+- Risk: the example no longer demonstrated the fluent API at a glance and duplicated orchestration
+  responsibilities already owned by `kkbox pipeline`.
+- Reproduction: inspect `src/main_target.py` at commit `16f82cd`; transformation operations were
+  nested inside `build_merged_database()` and reached only through config-derived aliases and CLI.
+- Resolution: `src/main_target.py` is again one direct top-level chain. The only migration-required
+  changes are script-relative paths, the canonical raw DB input, disposable work/output paths, and
+  removal of sample-submission tables before export.
+- Verification: `tests/test_main_target_entrypoint.py` asserts the file has no `PipelineConfig`,
+  `argparse`, or builder wrapper, then executes the exact script against a nine-table fixture and
+  proves the canonical raw DB is unchanged.

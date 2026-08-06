@@ -165,21 +165,18 @@ their output explicitly.
 
 ## Target-style raw preparation entrypoint
 
-`src/main_target.py` is an executable example of the general transform chain.
-It starts from the canonical `data/raw/kkbox.duckdb`, copies that database to a
-disposable work path, and leaves the canonical database unchanged.
+`src/main_target.py` is a direct executable transform chain. It intentionally
+has no config loader, CLI parser, or wrapper function. Paths and source table
+names are visible next to the chained operations.
 
 ```bash
-uv run python src/main_target.py --no-summary
-uv run python src/main_target.py \
-  --work-db data/work/main-target.duckdb \
-  --output-db data/work/kkbox.merged.duckdb
+uv run python src/main_target.py
 ```
 
-The default work database is `data/work/main-target.duckdb`. The final database
-copy is `data/work/kkbox.merged.duckdb`; rerunning when that output exists
-requires `--force`. The source paths are resolved from `configs/pipeline.toml`
-and therefore do not depend on the shell's current directory.
+The chain copies `data/raw/kkbox.duckdb` to `data/work/kkbox.tmp.duckdb`, applies
+the transforms to that copy, and exports `data/work/kkbox.merged.duckdb`.
+Reruns replace both disposable work files. Paths resolve from the script file,
+so execution does not depend on the shell's current directory.
 
 This target entrypoint prepares merged, common-user relational tables for
 experimentation. It does not replace the canonical pipeline's churn-transition

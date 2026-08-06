@@ -1,23 +1,12 @@
 from __future__ import annotations
 
-import importlib.util
+import hashlib
+import shutil
+import subprocess
+import sys
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
 
 import duckdb
-import pytest
-
-from kkbox.feature_engineering import FeatureEngineeringError
-
-
-def _target_module() -> ModuleType:
-    project_root = Path(__file__).resolve().parents[1]
-    path = project_root / "src" / "main_target.py"
-    spec = importlib.util.spec_from_file_location("_kkbox_main_target_test", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def _write_raw_table(db_path: Path, table: str, query: str) -> None:
@@ -28,93 +17,80 @@ def _write_raw_table(db_path: Path, table: str, query: str) -> None:
         connection.close()
 
 
-def test_target_chain_starts_from_canonical_duckdb_and_exports_database(tmp_path) -> None:
-    module = _target_module()
-    raw_dir = tmp_path / "raw"
-    raw_dir.mkdir()
+def test_target_is_a_direct_chain_without_config_or_cli() -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    source = (project_root / "src" / "main_target.py").read_text(encoding="utf-8")
+
+    assert "FeatureEngineer(db_path=" in source
+    assert ".set(" in source
+    assert "PipelineConfig" not in source
+    assert "argparse" not in source
+    assert "build_merged_database" not in source
+
+
+def test_target_chain_copies_raw_duckdb_and_exports_database(tmp_path: Path) -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    target = tmp_path / "src" / "main_target.py"
+    target.parent.mkdir()
+    shutil.copy2(project_root / "src" / "main_target.py", target)
+    raw_dir = tmp_path / "data" / "raw"
+    raw_dir.mkdir(parents=True)
+    raw_db = raw_dir / "kkbox.duckdb"
     sources = {
-        "raw_train_v1": (
-            "train",
-            "SELECT * FROM (VALUES ('a', 0), ('b', 0)) rows(msno, is_churn)",
+        "train": "SELECT * FROM (VALUES ('a', 0), ('b', 0)) rows(msno, is_churn)",
+        "train_v2": "SELECT * FROM (VALUES ('a', 1), ('c', 0)) rows(msno, is_churn)",
+        "transactions": (
+            "SELECT * FROM (VALUES ('a', 20170101, 20170201), "
+            "('b', 20170102, 20170202)) "
+            "rows(msno, transaction_date, membership_expire_date)"
         ),
-        "raw_train_v2": (
-            "train_v2",
-            "SELECT * FROM (VALUES ('a', 1), ('c', 0)) rows(msno, is_churn)",
+        "transactions_v2": (
+            "SELECT * FROM (VALUES ('a', 20170301, 20170401), "
+            "('c', 20170302, 20170402)) "
+            "rows(msno, transaction_date, membership_expire_date)"
         ),
-        "raw_transactions_v1": (
-            "transactions",
-            (
-                "SELECT * FROM (VALUES ('a', 20170101, 20170201), "
-                "('b', 20170102, 20170202)) "
-                "rows(msno, transaction_date, membership_expire_date)"
-            ),
+        "user_logs": (
+            "SELECT * FROM (VALUES ('a', 20170101), ('b', 20170102)) rows(msno, date)"
         ),
-        "raw_transactions_v2": (
-            "transactions_v2",
-            (
-                "SELECT * FROM (VALUES ('a', 20170301, 20170401), "
-                "('c', 20170302, 20170402)) "
-                "rows(msno, transaction_date, membership_expire_date)"
-            ),
+        "user_logs_v2": (
+            "SELECT * FROM (VALUES ('a', 20170301), ('c', 20170302)) rows(msno, date)"
         ),
-        "raw_user_logs_v1": (
-            "user_logs",
-            "SELECT * FROM (VALUES ('a', 20170101), ('b', 20170102)) rows(msno, date)",
+        "members_v3": (
+            "SELECT * FROM (VALUES ('a', 'male', 20160101), "
+            "('b', 'female', 20160102), ('c', NULL, 20160103)) "
+            "rows(msno, gender, registration_init_time)"
         ),
-        "raw_user_logs_v2": (
-            "user_logs_v2",
-            "SELECT * FROM (VALUES ('a', 20170301), ('c', 20170302)) rows(msno, date)",
+        "sample_submission_zero": (
+            "SELECT 'a'::VARCHAR AS msno, 0::BIGINT AS is_churn"
         ),
-        "raw_members_v3": (
-            "members_v3",
-            (
-                "SELECT * FROM (VALUES ('a', 'male', 20160101), "
-                "('b', 'female', 20160102), ('c', NULL, 20160103)) "
-                "rows(msno, gender, registration_init_time)"
-            ),
+        "sample_submission_v2": (
+            "SELECT 'a'::VARCHAR AS msno, 0::BIGINT AS is_churn"
         ),
     }
-    raw_db = raw_dir / "kkbox.duckdb"
-    for table, query in sources.values():
+    for table, query in sources.items():
         _write_raw_table(raw_db, table, query)
-    _write_raw_table(
-        raw_db,
-        "sample_submission_zero",
-        "SELECT 'a'::VARCHAR AS msno, 0::BIGINT AS is_churn",
-    )
-    _write_raw_table(
-        raw_db,
-        "sample_submission_v2",
-        "SELECT 'a'::VARCHAR AS msno, 0::BIGINT AS is_churn",
+    raw_hash = hashlib.sha256(raw_db.read_bytes()).hexdigest()
+
+    result = subprocess.run(
+        [sys.executable, str(target)],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
     )
 
-    config = SimpleNamespace(
-        raw_dir=raw_dir,
-        raw_db=raw_db,
-        inputs={name: table for name, (table, _) in sources.items()},
-        version_pairs={
-            "train": ("raw_train_v1", "raw_train_v2"),
-            "transactions": ("raw_transactions_v1", "raw_transactions_v2"),
-            "user_logs": ("raw_user_logs_v1", "raw_user_logs_v2"),
-        },
-    )
-    work_db = tmp_path / "work" / "target.duckdb"
-    output_db = tmp_path / "work" / "merged.duckdb"
-
-    engineer = module.build_merged_database(
-        config,
-        work_db=work_db,
-        output_db=output_db,
-        emit_summary=False,
-    )
-
-    assert engineer.db_path == work_db
+    assert result.returncode == 0, result.stderr
+    assert hashlib.sha256(raw_db.read_bytes()).hexdigest() == raw_hash
+    output_db = tmp_path / "data" / "work" / "kkbox.merged.duckdb"
     assert output_db.is_file()
     connection = duckdb.connect(str(output_db), read_only=True)
     try:
         assert {row[0] for row in connection.execute("SHOW TABLES").fetchall()} == {
-            *module.MERGED_TABLES,
+            "members_merge",
+            "train_merge",
+            "transactions_merge",
             "user_id_map",
+            "user_logs_merge",
         }
         assert connection.execute(
             "SELECT source_id, user_id FROM user_id_map ORDER BY source_id"
@@ -132,37 +108,3 @@ def test_target_chain_starts_from_canonical_duckdb_and_exports_database(tmp_path
         ]
     finally:
         connection.close()
-
-    assert engineer.completed_steps[-3:] == (
-        "summary",
-        "table_summary",
-        "export_database",
-    )
-
-
-def test_target_chain_rejects_unsafe_paths_before_reading_sources(tmp_path) -> None:
-    module = _target_module()
-    raw_dir = tmp_path / "raw"
-    raw_dir.mkdir()
-    config = SimpleNamespace(raw_dir=raw_dir)
-    output_db = tmp_path / "existing.duckdb"
-    output_db.touch()
-
-    with pytest.raises(FeatureEngineeringError, match="already exists"):
-        module.build_merged_database(
-            config,
-            work_db=tmp_path / "work.duckdb",
-            output_db=output_db,
-        )
-    with pytest.raises(FeatureEngineeringError, match="canonical raw_dir"):
-        module.build_merged_database(
-            config,
-            work_db=raw_dir / "forbidden.duckdb",
-            output_db=tmp_path / "safe.duckdb",
-        )
-    with pytest.raises(FeatureEngineeringError, match="different paths"):
-        module.build_merged_database(
-            config,
-            work_db=tmp_path / "same.duckdb",
-            output_db=tmp_path / "same.duckdb",
-        )
