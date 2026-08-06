@@ -37,3 +37,4 @@ testpaths = ["tests"]
 line-length = 100
 target-version = "py313"
 include = ["src/kkbox/**/*.py", "tests/**/*.py"]
+extend-exclude = ["src/kkbox/_legacy"]

@@ -252,8 +252,9 @@ def test_legacy_script_direct_execution_is_blocked(
     tmp_path: Path, script: str, expected_message: str
 ) -> None:
     project_root = Path(__file__).resolve().parents[1]
+    legacy_root = project_root / ".deprecated" / "src-legacy-2026-08-06"
     result = subprocess.run(
-        [sys.executable, "-S", str(project_root / "src" / script)],
+        [sys.executable, "-S", str(legacy_root / script)],
         cwd=tmp_path,
         check=False,
         capture_output=True,
@@ -262,4 +263,5 @@ def test_legacy_script_direct_execution_is_blocked(
 
     assert result.returncode != 0
     assert expected_message in result.stderr
+    assert not (project_root / "src" / script).exists()
     assert not (tmp_path / "data").exists()

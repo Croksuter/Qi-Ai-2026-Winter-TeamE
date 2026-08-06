@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import os
 import re
 import shutil
-import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import duckdb
 
+from kkbox._legacy import feature_steps as legacy_feature_steps
+from kkbox._legacy import pipeline_steps as legacy_pipeline_steps
 from kkbox.config import PipelineConfig, RawConfig
+from kkbox.feature_engineering import (
+    FeatureEngineer,
+    FeatureEngineeringError,
+    FeatureValidationError,
+)
 from kkbox.manifest import load_json, sha256_file, write_json_atomic
 from kkbox.raw import verify as verify_raw
 
@@ -45,28 +50,15 @@ def _sql_string(value: str | Path) -> str:
 
 
 def _load_legacy_module(config: PipelineConfig, filename: str, module_name: str) -> ModuleType:
-    cached = sys.modules.get(module_name)
-    if cached is not None:
-        return cached
-
-    source_dir = config.project_root / "src"
-    path = source_dir / filename
-    if not path.exists():
-        raise PipelineError(f"missing legacy transform module: {path}")
-    spec = importlib.util.spec_from_file_location(module_name, path)
-    if spec is None or spec.loader is None:
-        raise PipelineError(f"cannot load legacy transform module: {path}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    sys.path.insert(0, str(source_dir))
+    del config, module_name
+    modules = {
+        "main.py": legacy_pipeline_steps,
+        "feature-engineer-for-ml.py": legacy_feature_steps,
+    }
     try:
-        spec.loader.exec_module(module)
-    except Exception:
-        sys.modules.pop(module_name, None)
-        raise
-    finally:
-        sys.path.remove(str(source_dir))
-    return module
+        return modules[filename]
+    except KeyError as error:
+        raise PipelineError(f"unknown legacy transform module: {filename}") from error
 
 
 def _raw_config(config: PipelineConfig) -> RawConfig:
@@ -627,25 +619,19 @@ def _final_statistics(
 
 
 def _run_features(config: PipelineConfig) -> None:
-    feature = _load_legacy_module(
-        config, "feature-engineer-for-ml.py", "_kkbox_legacy_feature_pipeline"
-    )
     _require_tables(config.work_db, (*MERGE_TABLES, "transactions_seq"))
-    calls = (
-        (feature.create_user_last_txn, "user_last_txn", True),
-        (feature.create_user_membership_history, "user_membership_history", True),
-        (feature.create_user_logs_filtered, "user_logs_filtered", False),
-        (feature.create_user_logs_features, "user_logs_features", True),
-        (feature.create_transactions_features, "transactions_features", True),
-        (feature.create_members_features, "members_features", True),
-        (feature.create_ml_features, "ml_features", True),
-    )
-    for function, output_table, has_user_grain in calls:
-        function(db_path=str(config.work_db), dry_run=False)
-        _require_tables(config.work_db, (output_table,))
-        if has_user_grain:
-            _assert_feature_user_grain(config.work_db, output_table)
-    feature.validate_ml_features(db_path=str(config.work_db), table_name="ml_features")
+    try:
+        (
+            FeatureEngineer(config.work_db)
+            .build_user_context()
+            .build_log_features()
+            .build_transaction_features()
+            .build_member_features()
+            .assemble()
+            .validate()
+        )
+    except (FeatureEngineeringError, FeatureValidationError) as error:
+        raise PipelineError(str(error)) from error
 
     connection = duckdb.connect(str(config.work_db))
     try:
