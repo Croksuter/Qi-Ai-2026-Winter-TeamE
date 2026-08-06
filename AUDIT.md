@@ -781,20 +781,20 @@ blockers record the commit and verification that resolved them.
 - Severity: High
 - Status: resolved
 - Evidence: direct execution failed in `set()` because the initial target reference used
-  cwd-relative `../data/raw/kkbox.duckdb`, while `docs/data-layout.md` defines
-  `data/raw/*.parquet` as the canonical source layer and no raw DuckDB exists there.
+  cwd-relative `../data/raw/kkbox.duckdb`, while the then-current `docs/data-layout.md` defined
+  `data/raw/*.parquet` as the canonical source layer and no raw DuckDB existed there.
 - Risk: the advertised fluent example could never start from a valid migrated checkout. Changing
   only `../data` to `data` would still fail because it would continue to require the retired raw DB
   representation.
 - Reproduction: from the repository root, run the initial `src/main_target.py`; `Path("../data")`
   resolves outside the repository and `FeatureEngineer.set()` raises `source database does not
   exist`.
-- Resolution: `src/main_target.py:44` derives every raw path from `PipelineConfig`, and
-  `src/main_target.py:54` initializes a dedicated work DB before registering the seven canonical
-  Parquet inputs. Default work/output paths are anchored to the resolved project root.
-- Verification: `tests/test_main_target_entrypoint.py:32` creates seven tiny canonical Parquet
-  sources, runs the entire target chain, and verifies stable IDs, v2 train precedence, date/gender
-  conversion, and the exported DuckDB. CLI help runs without opening the large production data.
+- Resolution: the first fix derived every path from `PipelineConfig` and initialized a work DB from
+  the then-canonical Parquet inputs. `KKBOX-AUD-056` supersedes that intermediate representation:
+  `src/main_target.py:54` now copies the canonical raw DuckDB to its work path before mutation.
+- Verification: `tests/test_main_target_entrypoint.py:31` creates a nine-table canonical raw DuckDB,
+  runs the entire target chain, and verifies stable IDs, v2 train precedence, date/gender conversion,
+  and the sanitized exported DuckDB. CLI help runs without opening the production data.
 
 ## KKBOX-AUD-055 — Target output collision was detected after expensive processing
 
@@ -811,5 +811,124 @@ blockers record the commit and verification that resolved them.
 - Resolution: `src/main_target.py:31` validates distinct work/output paths, rejects both paths inside
   canonical `raw_dir`, and checks output collision before constructing `FeatureEngineer` or reading
   any Parquet source.
-- Verification: `tests/test_main_target_entrypoint.py:128` supplies an incomplete config deliberately
+- Verification: `tests/test_main_target_entrypoint.py:143` supplies an incomplete config deliberately
   and proves all three unsafe path cases fail during preflight, before source configuration is read.
+
+## KKBOX-AUD-056 — Canonical raw representation did not match the fluent entrypoint
+
+- Severity: High
+- Status: resolved
+- Evidence: the repository had nine canonical Parquet files but `FeatureEngineer.set()` requires an
+  existing DuckDB. The first target script therefore either referenced a nonexistent DB or had to
+  recreate seven raw tables on every run. `configs/raw_sources.toml:3` now declares one canonical
+  DB and lines 4-14 require all nine configured sources, including both sample submissions.
+- Risk: the advertised fluent entrypoint could not start, raw ingestion logic was duplicated, and a
+  partial ad-hoc import could silently omit a source table.
+- Reproduction: remove `data/raw/kkbox.duckdb` and execute `src/main_target.py`; the original chain
+  fails in `set()` with `source database does not exist`.
+- Resolution: `src/kkbox/raw.py:354` builds `kkbox.partial.duckdb`, validates every Parquet and table,
+  atomically publishes the DB at line 436, revalidates its SHA-256 and fingerprints at line 438, and
+  only then removes the Parquets. `src/kkbox/pipeline.py:390` copies the canonical DB to a work path
+  before renaming or transforming tables.
+- Verification: production pack created a 13,280,227,328-byte DB with SHA-256
+  `01123aac4cd94a7af4cf0b3afc24de0acc0a089a5e8eaac122119c174f052441`. Independent `raw verify`
+  passed; read-only inspection found exactly nine tables and zero Parquet, partial, or WAL files.
+
+## KKBOX-AUD-057 — Target database leaked sample-submission tables
+
+- Severity: High
+- Status: resolved
+- Evidence: after the raw DB contract expanded from seven to nine tables, `set()` copied both sample
+  submissions into the mutable target DB. The merge chain removed only the seven modeling inputs,
+  so a full-database export retained the two unrelated submission tables.
+- Risk: downstream researchers could mistake prediction templates for model inputs, and the target
+  artifact contract depended on incidental raw tables.
+- Reproduction: start `build_merged_database()` from a nine-table raw fixture and inspect `SHOW
+  TABLES` on its output; the first implementation included `sample_submission_zero` and
+  `sample_submission_v2`.
+- Resolution: `src/main_target.py:126`-`127` drops both sample tables in the fluent chain immediately
+  before summary and export.
+- Verification: `tests/test_main_target_entrypoint.py:80` adds both sample tables to the raw fixture;
+  lines 115-118 assert the output contains only four merged tables and `user_id_map`. The dedicated
+  reviewer reproduced the leak, verified the fix, and approved the batch.
+
+## KKBOX-AUD-058 — Pack-resume path could accept an unconfigured Parquet
+
+- Severity: Medium
+- Status: resolved
+- Evidence: fresh packing compared the actual and configured Parquet sets, but the
+  `canonical_parquet_pending_removal` recovery branch initially jumped directly from DB validation
+  to deletion. An extra Parquet survived while the manifest was finalized as canonical.
+- Risk: an interrupted migration could report success while `data/raw/` still contained an unknown,
+  unverified data file.
+- Reproduction: publish a valid tiny DB and pending-removal manifest, restore its source Parquet, add
+  `extra.parquet`, and resume `pack_database()`.
+- Resolution: `src/kkbox/raw.py:342` centralizes the fail-closed set check; the fresh path requires
+  every configured Parquet, while lines 366-369 allow already deleted configured files during resume
+  but reject every unknown file.
+- Verification: `tests/test_raw_transaction.py:181` reproduces the interrupted state and proves the
+  extra file prevents finalization without deleting either Parquet.
+
+## KKBOX-AUD-059 — Canonical DuckDB WAL was outside the raw integrity contract
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the first pack implementation cleaned only the partial DB WAL. A stale
+  `kkbox.duckdb.wal` could remain beside a replaced canonical DB, and `raw verify` did not inspect it.
+- Risk: the visible DB and its lock manifest could disagree with pending WAL state; later DuckDB
+  access could recover untracked changes or fail nondeterministically.
+- Reproduction: create a valid packed DB, add `kkbox.duckdb.wal`, then run `verify()` or force-pack.
+- Resolution: `src/kkbox/raw.py:357` refuses packing while a canonical WAL exists, and lines 680-696
+  reject any raw `*.duckdb.wal` before opening and validating the canonical DB.
+- Verification: `tests/test_raw_transaction.py:201` proves both verification and force-pack fail on
+  the sidecar. Production post-pack inspection found zero WAL files.
+
+## KKBOX-AUD-060 — New raw DB fields broke the streaming CSV converter contract
+
+- Severity: Medium
+- Status: resolved
+- Evidence: `RawConfig.load()` initially indexed `raw["database"]` and
+  `raw["database_sources"]` unconditionally. The isolated stream-worker test uses a minimal raw TOML
+  because archive-to-Parquet conversion does not otherwise need DB packing fields; it failed with
+  `KeyError: 'database'`.
+- Risk: recovery from archives could fail before reading stdin, even though the main nine-source
+  project config worked.
+- Reproduction: run `python -m kkbox.stream_csv_to_parquet` with the minimal TOML in
+  `tests/test_stream_worker.py`.
+- Resolution: `src/kkbox/config.py:61` defaults the DB name to `kkbox.duckdb`, and lines 64-66 default
+  its table list to all declared sources. Explicit production values remain authoritative.
+- Verification: the previously failing stream-worker test passes; the final full suite is 65 passed
+  and `ruff check .` passes.
+
+## KKBOX-AUD-061 — Source manifest statuses remained canonical after Parquet deletion
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the initial finalizer changed only `database.status`; existing per-source records still
+  said `canonical` and retained no explicit indication that their Parquet files had been removed.
+  A deletion interrupted midway could also record only the files removed during the final retry.
+- Risk: provenance consumers could infer that raw Parquets still existed or receive an incomplete
+  deletion history even though the canonical representation had changed.
+- Reproduction: pack a tiny source, then compare `sources.tiny.status` and `database.parquet_removed`
+  with the files actually present; repeat after simulating an interruption during deletion.
+- Resolution: `src/kkbox/raw.py:315` records the full configured removal set on every attempt and
+  lines 326-338 atomically mark every source `packed_into_database`, set `parquet_present=false`, and
+  attach a common removal timestamp while preserving the former Parquet hashes as provenance.
+- Verification: `tests/test_raw_transaction.py:139` asserts the source lifecycle transition. The
+  production manifest reports all nine sources as `packed_into_database` with
+  `parquet_present=false`.
+
+## KKBOX-AUD-062 — Normal startup instructions reran the one-time pack command
+
+- Severity: Low
+- Status: resolved
+- Evidence: the first documentation edit placed `raw pack` in the normal start sequence even though
+  the command intentionally refuses to overwrite an existing canonical DB without `--force`.
+- Risk: every post-migration setup attempt would stop at a correct collision guard, making a healthy
+  project look broken and encouraging unnecessary force replacement.
+- Reproduction: with the verified `data/raw/kkbox.duckdb` present, follow the initial README command
+  block and observe `raw database already exists` at the pack step.
+- Resolution: `README.md` and `docs/data-layout.md` keep inventory and verification in normal startup,
+  and document `raw pack` separately as a one-time complete-Parquet migration command.
+- Verification: the normal command sequence no longer invokes pack; the recovery sequence explicitly
+  orders `raw convert` before `raw pack` and documents the no-implicit-overwrite contract.

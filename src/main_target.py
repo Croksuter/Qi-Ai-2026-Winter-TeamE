@@ -1,4 +1,4 @@
-"""Target-style fluent preparation of the canonical KKBox raw Parquet data."""
+"""Target-style fluent preparation from the canonical KKBox raw DuckDB."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def build_merged_database(
     overwrite_output: bool = False,
     emit_summary: bool = True,
 ) -> FeatureEngineer:
-    """Build a reusable merged DuckDB from canonical raw Parquet sources."""
+    """Build a reusable merged DuckDB from the canonical raw database."""
 
     work_path = Path(work_db)
     output_path = Path(output_db)
@@ -41,18 +41,24 @@ def build_merged_database(
             f"output database already exists: {output_path}; pass --force to replace it"
         )
 
-    raw_sources = {
-        table: config.raw_dir / filename
-        for table, filename in config.inputs.items()
-    }
-    train_v1, train_v2 = config.version_pairs["train"]
-    transactions_v1, transactions_v2 = config.version_pairs["transactions"]
-    logs_v1, logs_v2 = config.version_pairs["user_logs"]
+    train_v1, train_v2 = (
+        config.inputs[table] for table in config.version_pairs["train"]
+    )
+    transactions_v1, transactions_v2 = (
+        config.inputs[table] for table in config.version_pairs["transactions"]
+    )
+    logs_v1, logs_v2 = (
+        config.inputs[table] for table in config.version_pairs["user_logs"]
+    )
+    members = config.inputs["raw_members_v3"]
 
     engineer = (
-        FeatureEngineer(db_path=work_path)
-        .set(create=True, preserve_order=True)
-        .load_parquet(raw_sources, overwrite=True)
+        FeatureEngineer(db_path=config.raw_db)
+        .set(
+            temp_db_path=work_path,
+            preserve_order=True,
+            overwrite=True,
+        )
         .summary(emit=emit_summary)
         .concat_tables(
             (train_v1, train_v2),
@@ -75,7 +81,7 @@ def build_merged_database(
             overwrite=True,
         )
         .concat_tables(
-            ("raw_members_v3",),
+            (members,),
             "members_merge",
             remove_src=True,
             overwrite=True,
@@ -117,6 +123,8 @@ def build_merged_database(
             cols=("registration_init_time",),
             format="%Y%m%d",
         )
+        .sql("DROP TABLE IF EXISTS sample_submission_zero")
+        .sql("DROP TABLE IF EXISTS sample_submission_v2")
         .summary(emit=emit_summary)
         .table_summary(("members_merge",), emit=emit_summary)
         .export(db_path=output_path, overwrite=overwrite_output)

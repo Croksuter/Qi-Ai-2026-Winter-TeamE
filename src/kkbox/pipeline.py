@@ -387,41 +387,55 @@ def _restore_checkpoint(config: PipelineConfig, stage: str) -> None:
         connection.close()
 
 
-def _initialize_raw_views(
+def _initialize_raw_tables(
     config: PipelineConfig, raw_manifest: dict[str, Any], write_manifest: bool
 ) -> None:
     _validate_version_pairs(config)
-    missing = [name for name in config.inputs.values() if not (config.raw_dir / name).exists()]
-    if missing:
-        raise PipelineError("missing canonical raw Parquet inputs: " + ", ".join(sorted(missing)))
+    if not config.raw_db.is_file():
+        raise PipelineError(f"missing canonical raw DuckDB: {config.raw_db}")
+    config.work_db.parent.mkdir(parents=True, exist_ok=True)
+    partial = config.work_db.with_suffix(".partial.duckdb")
+    partial.unlink(missing_ok=True)
+    try:
+        shutil.copy2(config.raw_db, partial)
+        os.replace(partial, config.work_db)
+    except Exception:
+        partial.unlink(missing_ok=True)
+        raise
 
     connection = duckdb.connect(str(config.work_db))
     try:
         connection.execute(f"PRAGMA threads={config.threads}")
-        for table, filename in config.inputs.items():
-            path = config.raw_dir / filename
-            connection.execute(
-                f"CREATE VIEW {_ident(table)} AS SELECT * FROM read_parquet('{_sql_string(path)}')"
+        existing = _database_objects(connection)
+        missing = sorted(set(config.inputs.values()) - existing)
+        if missing:
+            raise PipelineError(
+                "missing canonical raw DuckDB tables: " + ", ".join(missing)
             )
+        for logical_table, source_table in config.inputs.items():
+            if logical_table != source_table:
+                connection.execute(
+                    f"ALTER TABLE {_ident(source_table)} RENAME TO {_ident(logical_table)}"
+                )
     finally:
         connection.close()
     _require_tables(config.work_db, tuple(config.inputs))
 
     if write_manifest:
-        raw_by_output = {
-            record["output"]: record for record in raw_manifest.get("sources", {}).values()
-        }
+        raw_tables = raw_manifest.get("database", {}).get("tables", {})
         tables: dict[str, dict[str, Any]] = {}
-        for table, filename in config.inputs.items():
-            record = raw_by_output.get(filename)
-            if record is None or "parquet" not in record:
-                raise PipelineError(f"raw manifest has no canonical record for {filename}")
-            tables[table] = {
-                "source": filename,
-                "row_count": record["parquet"]["row_count"],
-                "schema": record["parquet"]["schema"],
-                "file_sha256": record["parquet"]["sha256"],
-                "bytes": record["parquet"]["bytes"],
+        for logical_table, source_table in config.inputs.items():
+            record = raw_tables.get(source_table)
+            if record is None:
+                raise PipelineError(
+                    f"raw manifest has no canonical DuckDB table record for {source_table}"
+                )
+            tables[logical_table] = {
+                "source_database": config.raw_db.name,
+                "source_table": source_table,
+                "row_count": record["row_count"],
+                "schema": record["schema"],
+                "content_fingerprint": record["content_fingerprint"],
             }
         _write_stage_manifest(config, "ingest", tables)
 
@@ -667,9 +681,9 @@ def run_pipeline(
     _reset_work_database(config)
 
     if start == 0:
-        _initialize_raw_views(config, raw_manifest, write_manifest=True)
+        _initialize_raw_tables(config, raw_manifest, write_manifest=True)
     elif start == 1:
-        _initialize_raw_views(config, raw_manifest, write_manifest=False)
+        _initialize_raw_tables(config, raw_manifest, write_manifest=False)
     else:
         _restore_checkpoint(config, STAGES[start - 1])
 

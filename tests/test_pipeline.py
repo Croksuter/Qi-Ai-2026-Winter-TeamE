@@ -1,5 +1,6 @@
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import duckdb
@@ -12,6 +13,7 @@ from kkbox.pipeline import (
     _export_table,
     _filter_mapped_churn_transition,
     _final_statistics,
+    _initialize_raw_tables,
     _load_legacy_module,
     _require_tables,
     _table_metadata,
@@ -23,6 +25,7 @@ def _config(tmp_path: Path, **verification: int) -> PipelineConfig:
     return PipelineConfig(
         project_root=tmp_path,
         raw_dir=tmp_path / "data" / "raw",
+        raw_db=tmp_path / "data" / "raw" / "kkbox.duckdb",
         stages_dir=tmp_path / "data" / "stages",
         processed_dir=tmp_path / "data" / "processed",
         work_db=tmp_path / "data" / "work" / "kkbox.duckdb",
@@ -101,6 +104,52 @@ def test_missing_or_empty_stage_table_is_fatal(tmp_path: Path) -> None:
         _require_tables(db_path, ("missing_table",))
     with pytest.raises(PipelineError, match="are empty"):
         _require_tables(db_path, ("empty_table",))
+
+
+def test_initialize_raw_tables_copies_database_and_renames_work_tables(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    config.raw_db.parent.mkdir(parents=True)
+    inputs = {
+        "raw_members_v3": "members_v3",
+        "raw_train_v1": "train",
+        "raw_train_v2": "train_v2",
+        "raw_transactions_v1": "transactions",
+        "raw_transactions_v2": "transactions_v2",
+        "raw_user_logs_v1": "user_logs",
+        "raw_user_logs_v2": "user_logs_v2",
+    }
+    connection = duckdb.connect(str(config.raw_db))
+    try:
+        for source_table in inputs.values():
+            connection.execute(
+                f'CREATE TABLE "{source_table}" AS SELECT 1::BIGINT AS value'
+            )
+    finally:
+        connection.close()
+    config = replace(
+        config,
+        inputs=inputs,
+        version_pairs={
+            "train": ("raw_train_v1", "raw_train_v2"),
+            "transactions": ("raw_transactions_v1", "raw_transactions_v2"),
+            "user_logs": ("raw_user_logs_v1", "raw_user_logs_v2"),
+        },
+    )
+
+    _initialize_raw_tables(config, {"database": {"tables": {}}}, write_manifest=False)
+
+    raw_connection = duckdb.connect(str(config.raw_db), read_only=True)
+    work_connection = duckdb.connect(str(config.work_db), read_only=True)
+    try:
+        assert {row[0] for row in raw_connection.execute("SHOW TABLES").fetchall()} == set(
+            inputs.values()
+        )
+        assert {row[0] for row in work_connection.execute("SHOW TABLES").fetchall()} == set(
+            inputs
+        )
+    finally:
+        raw_connection.close()
+        work_connection.close()
 
 
 def test_common_user_invariant_compares_sets_not_only_counts(tmp_path: Path) -> None:

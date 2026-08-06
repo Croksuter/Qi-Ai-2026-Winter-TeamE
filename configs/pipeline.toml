@@ -1,5 +1,6 @@
 [pipeline]
 raw_dir = "data/raw"
+raw_db = "data/raw/kkbox.duckdb"
 stages_dir = "data/stages"
 processed_dir = "data/processed"
 work_db = "data/work/kkbox.duckdb"
@@ -13,13 +14,13 @@ expected_unique_users = 650419
 expected_nulls = 0
 
 [inputs]
-raw_members_v3 = "members_v3.parquet"
-raw_train_v1 = "train.parquet"
-raw_train_v2 = "train_v2.parquet"
-raw_transactions_v1 = "transactions.parquet"
-raw_transactions_v2 = "transactions_v2.parquet"
-raw_user_logs_v1 = "user_logs.parquet"
-raw_user_logs_v2 = "user_logs_v2.parquet"
+raw_members_v3 = "members_v3"
+raw_train_v1 = "train"
+raw_train_v2 = "train_v2"
+raw_transactions_v1 = "transactions"
+raw_transactions_v2 = "transactions_v2"
+raw_user_logs_v1 = "user_logs"
+raw_user_logs_v2 = "user_logs_v2"
 
 [version_pairs]
 train = ["raw_train_v1", "raw_train_v2"]

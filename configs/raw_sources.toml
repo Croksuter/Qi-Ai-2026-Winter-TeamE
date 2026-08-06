@@ -1,5 +1,17 @@
 [raw]
 directory = "data/raw"
+database = "kkbox.duckdb"
+database_sources = [
+  "members_v3",
+  "train",
+  "train_v2",
+  "transactions",
+  "transactions_v2",
+  "user_logs",
+  "user_logs_v2",
+  "sample_submission_zero",
+  "sample_submission_v2",
+]
 lock_manifest = "manifests/raw_sources.lock.json"
 
 [[raw.sources]]

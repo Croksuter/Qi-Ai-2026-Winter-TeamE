@@ -27,6 +27,8 @@ class RawSource:
 class RawConfig:
     project_root: Path
     raw_dir: Path
+    database_path: Path
+    database_sources: tuple[str, ...]
     lock_manifest: Path
     sources: tuple[RawSource, ...]
 
@@ -56,6 +58,12 @@ class RawConfig:
         return cls(
             project_root=project_root,
             raw_dir=project_root / raw["directory"],
+            database_path=(
+                project_root / raw["directory"] / raw.get("database", "kkbox.duckdb")
+            ),
+            database_sources=tuple(
+                raw.get("database_sources", [source.name for source in sources])
+            ),
             lock_manifest=project_root / raw["lock_manifest"],
             sources=sources,
         )
@@ -72,6 +80,7 @@ class RawConfig:
 class PipelineConfig:
     project_root: Path
     raw_dir: Path
+    raw_db: Path
     stages_dir: Path
     processed_dir: Path
     work_db: Path
@@ -96,6 +105,7 @@ class PipelineConfig:
         return cls(
             project_root=project_root,
             raw_dir=project_root / pipeline["raw_dir"],
+            raw_db=project_root / pipeline["raw_db"],
             stages_dir=project_root / pipeline["stages_dir"],
             processed_dir=project_root / pipeline["processed_dir"],
             work_db=project_root / pipeline["work_db"],

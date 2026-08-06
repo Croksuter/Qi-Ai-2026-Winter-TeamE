@@ -1,12 +1,13 @@
 # KKBox churn research pipeline
 
-KKBox Churn Prediction Challenge 데이터를 재현 가능한 Parquet 원본과 단계별 DuckDB 처리로
+KKBox Churn Prediction Challenge 데이터를 재현 가능한 DuckDB 원본과 단계별 처리로
 정리한 연구 파이프라인이다.
 
 ## 데이터 계약
 
-- canonical 원본: `data/raw/*.parquet`
-- 임시 archive: `data/raw/*.csv.7z` (변환 성공 시 삭제)
+- canonical 원본: `data/raw/kkbox.duckdb` (9개 원본 테이블)
+- 임시 변환물: `data/raw/*.parquet` (`raw pack` 성공 시 삭제)
+- 임시 archive: `data/raw/*.csv.7z` (`raw convert` 성공 시 삭제)
 - 작업 DB: `data/work/kkbox.duckdb` (매 실행마다 재생성)
 - 단계 checkpoint: `data/stages/<stage>/*.parquet`
 - 최종 feature: `data/processed/ml_features.parquet`
@@ -21,14 +22,22 @@ fingerprint만 manifest로 추적한다.
 ```bash
 uv sync --all-groups
 uv run kkbox raw inventory
-uv run kkbox raw convert
 uv run kkbox raw verify
 uv run kkbox pipeline run --clean
 uv run kkbox pipeline verify
 ```
 
-archive 변환은 POSIX `/dev/stdin`을 사용한다. CSV를 디스크에 만들지 않고 extractor
-stdout을 DuckDB로 연결해 Zstd Parquet을 직접 기록한다.
+`raw pack`은 Parquet staging 파일이 있는 최초 마이그레이션에서 한 번만 실행한다. 이미
+canonical DB가 있으면 자동 덮어쓰지 않는다. 새 archive에서 복구할 때만 `raw convert`를
+사용한다. 이 명령은 POSIX `/dev/stdin`으로
+CSV를 디스크에 만들지 않고 Zstd Parquet을 만든다. `raw pack`은 9개 Parquet을 같은 이름의
+DuckDB 테이블로 적재하고 행 수·스키마·키·내용 fingerprint와 DB SHA-256을 검증한 뒤
+Parquet을 삭제한다. 파이프라인은 canonical DB를 작업 경로로 복사한 후 복사본만 변경한다.
+
+```bash
+uv run kkbox raw convert  # archive 복구 때만
+uv run kkbox raw pack     # 9개 Parquet staging을 DB로 확정할 때만
+```
 
 ## 단계별 실행
 

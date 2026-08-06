@@ -166,8 +166,8 @@ their output explicitly.
 ## Target-style raw preparation entrypoint
 
 `src/main_target.py` is an executable example of the general transform chain.
-It reads the canonical files from `data/raw/*.parquet`; it does not expect or
-create `data/raw/kkbox.duckdb`.
+It starts from the canonical `data/raw/kkbox.duckdb`, copies that database to a
+disposable work path, and leaves the canonical database unchanged.
 
 ```bash
 uv run python src/main_target.py --no-summary

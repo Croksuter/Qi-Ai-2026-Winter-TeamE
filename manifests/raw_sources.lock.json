@@ -1,4 +1,561 @@
 {
+  "database": {
+    "bytes": 13280227328,
+    "excluded_sources": [],
+    "packed_at": "2026-08-06T07:08:04.953865+00:00",
+    "parquet_removed": [
+      "members_v3.parquet",
+      "train.parquet",
+      "train_v2.parquet",
+      "transactions.parquet",
+      "transactions_v2.parquet",
+      "user_logs.parquet",
+      "user_logs_v2.parquet",
+      "sample_submission_zero.parquet",
+      "sample_submission_v2.parquet"
+    ],
+    "parquet_removed_at": "2026-08-06T07:08:16.769180+00:00",
+    "path": "kkbox.duckdb",
+    "sha256": "01123aac4cd94a7af4cf0b3afc24de0acc0a089a5e8eaac122119c174f052441",
+    "status": "canonical",
+    "tables": {
+      "members_v3": {
+        "content_fingerprint": "27e97514aefb329eb4b71964c9a6b48c343a36de2c0ae3d2efe828ee7286e16c",
+        "row_count": 6769473,
+        "schema": [
+          {
+            "name": "msno",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "city",
+            "type": "BIGINT"
+          },
+          {
+            "name": "bd",
+            "type": "BIGINT"
+          },
+          {
+            "name": "gender",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "registered_via",
+            "type": "BIGINT"
+          },
+          {
+            "name": "registration_init_time",
+            "type": "BIGINT"
+          }
+        ],
+        "source_parquet": {
+          "bytes": 236127029,
+          "row_count": 6769473,
+          "schema": [
+            {
+              "name": "msno",
+              "type": "VARCHAR"
+            },
+            {
+              "name": "city",
+              "type": "BIGINT"
+            },
+            {
+              "name": "bd",
+              "type": "BIGINT"
+            },
+            {
+              "name": "gender",
+              "type": "VARCHAR"
+            },
+            {
+              "name": "registered_via",
+              "type": "BIGINT"
+            },
+            {
+              "name": "registration_init_time",
+              "type": "BIGINT"
+            }
+          ],
+          "sha256": "0c253e15e796dda347d5c959e3a19167aa771150f72e991080ac3a1a9ddbeaa3"
+        },
+        "sum_hash": "62429067907612673638674612",
+        "xor_hash": "13578485135099009636"
+      },
+      "sample_submission_v2": {
+        "content_fingerprint": "1aa9b4aa6f9d1da637c4019fd95993d01eb1595c8007bca05d5057b33b14a27a",
+        "row_count": 907471,
+        "schema": [
+          {
+            "name": "msno",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "is_churn",
+            "type": "BIGINT"
+          }
+        ],
+        "source_parquet": {
+          "bytes": 30156927,
+          "row_count": 907471,
+          "schema": [
+            {
+              "name": "msno",
+              "type": "VARCHAR"
+            },
+            {
+              "name": "is_churn",
+              "type": "BIGINT"
+            }
+          ],
+          "sha256": "e1ad7e1ffb5f1523b7a2693b2c623d6adee3210e08b89acd009ff6219d6a3743"
+        },
+        "sum_hash": "8368198959086317451102225",
+        "xor_hash": "16434620298901953"
+      },
+      "sample_submission_zero": {
+        "content_fingerprint": "0a8349feb4368b17d8c11d68d11b3dc2275d5117e494ba57400db4dfbe825ece",
+        "row_count": 970960,
+        "schema": [
+          {
+            "name": "msno",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "is_churn",
+            "type": "BIGINT"
+          }
+        ],
+        "source_parquet": {
+          "bytes": 32265749,
+          "row_count": 970960,
+          "schema": [
+            {
+              "name": "msno",
+              "type": "VARCHAR"
+            },
+            {
+              "name": "is_churn",
+              "type": "BIGINT"
+            }
+          ],
+          "sha256": "8f6c4a378bb65f59373800dface60566ba4e4dae655e8a4afa1200cdcaa1d0c8"
+        },
+        "sum_hash": "8953336219044736020861917",
+        "xor_hash": "8849993177730775683"
+      },
+      "train": {
+        "content_fingerprint": "51b474653e432dda1a683a740593ca6548ed8d9efd9ba563f5adbe014765e3cd",
+        "row_count": 992931,
+        "schema": [
+          {
+            "name": "msno",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "is_churn",
+            "type": "BIGINT"
+          }
+        ],
+        "source_parquet": {
+          "bytes": 32995706,
+          "row_count": 992931,
+          "schema": [
+            {
+              "name": "msno",
+              "type": "VARCHAR"
+            },
+            {
+              "name": "is_churn",
+              "type": "BIGINT"
+            }
+          ],
+          "sha256": "916d23b666dc14074669fb348f1390012d8577f4da2e99142b7364b93734c37f"
+        },
+        "sum_hash": "9155817221998330855511575",
+        "xor_hash": "10538416472537726791"
+      },
+      "train_v2": {
+        "content_fingerprint": "9820bec9f86ca7aea1b2c6c598f5d6327655a69a6467e27cb82e4c7617833296",
+        "row_count": 970960,
+        "schema": [
+          {
+            "name": "msno",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "is_churn",
+            "type": "BIGINT"
+          }
+        ],
+        "source_parquet": {
+          "bytes": 32265771,
+          "row_count": 970960,
+          "schema": [
+            {
+              "name": "msno",
+              "type": "VARCHAR"
+            },
+            {
+              "name": "is_churn",
+              "type": "BIGINT"
+            }
+          ],
+          "sha256": "9a575310ebcb40b144093f8849fff0d0f98bdf61c8d796c45222841c6010ff21"
+        },
+        "sum_hash": "8950509849074140986894493",
+        "xor_hash": "8849993177730775683"
+      },
+      "transactions": {
+        "content_fingerprint": "42ff4cbd182d4760555308d4ef81be4b6b171133321b51e5c7f3058dfffd1f12",
+        "row_count": 21547746,
+        "schema": [
+          {
+            "name": "msno",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "payment_method_id",
+            "type": "BIGINT"
+          },
+          {
+            "name": "payment_plan_days",
+            "type": "BIGINT"
+          },
+          {
+            "name": "plan_list_price",
+            "type": "BIGINT"
+          },
+          {
+            "name": "actual_amount_paid",
+            "type": "BIGINT"
+          },
+          {
+            "name": "is_auto_renew",
+            "type": "BIGINT"
+          },
+          {
+            "name": "transaction_date",
+            "type": "BIGINT"
+          },
+          {
+            "name": "membership_expire_date",
+            "type": "BIGINT"
+          },
+          {
+            "name": "is_cancel",
+            "type": "BIGINT"
+          }
+        ],
+        "source_parquet": {
+          "bytes": 761991716,
+          "row_count": 21547746,
+          "schema": [
+            {
+              "name": "msno",
+              "type": "VARCHAR"
+            },
+            {
+              "name": "payment_method_id",
+              "type": "BIGINT"
+            },
+            {
+              "name": "payment_plan_days",
+              "type": "BIGINT"
+            },
+            {
+              "name": "plan_list_price",
+              "type": "BIGINT"
+            },
+            {
+              "name": "actual_amount_paid",
+              "type": "BIGINT"
+            },
+            {
+              "name": "is_auto_renew",
+              "type": "BIGINT"
+            },
+            {
+              "name": "transaction_date",
+              "type": "BIGINT"
+            },
+            {
+              "name": "membership_expire_date",
+              "type": "BIGINT"
+            },
+            {
+              "name": "is_cancel",
+              "type": "BIGINT"
+            }
+          ],
+          "sha256": "c967057a754316ccd26c0c55c084bf975b850ec495519249e5ad92dc7a6f9ed6"
+        },
+        "sum_hash": "198681602110224240855842848",
+        "xor_hash": "4838529846021935764"
+      },
+      "transactions_v2": {
+        "content_fingerprint": "d4da78e48d2a79f92ca74cc5f29d452060e97db8a83fc780e015d01d2c6305a0",
+        "row_count": 1431009,
+        "schema": [
+          {
+            "name": "msno",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "payment_method_id",
+            "type": "BIGINT"
+          },
+          {
+            "name": "payment_plan_days",
+            "type": "BIGINT"
+          },
+          {
+            "name": "plan_list_price",
+            "type": "BIGINT"
+          },
+          {
+            "name": "actual_amount_paid",
+            "type": "BIGINT"
+          },
+          {
+            "name": "is_auto_renew",
+            "type": "BIGINT"
+          },
+          {
+            "name": "transaction_date",
+            "type": "BIGINT"
+          },
+          {
+            "name": "membership_expire_date",
+            "type": "BIGINT"
+          },
+          {
+            "name": "is_cancel",
+            "type": "BIGINT"
+          }
+        ],
+        "source_parquet": {
+          "bytes": 52697951,
+          "row_count": 1431009,
+          "schema": [
+            {
+              "name": "msno",
+              "type": "VARCHAR"
+            },
+            {
+              "name": "payment_method_id",
+              "type": "BIGINT"
+            },
+            {
+              "name": "payment_plan_days",
+              "type": "BIGINT"
+            },
+            {
+              "name": "plan_list_price",
+              "type": "BIGINT"
+            },
+            {
+              "name": "actual_amount_paid",
+              "type": "BIGINT"
+            },
+            {
+              "name": "is_auto_renew",
+              "type": "BIGINT"
+            },
+            {
+              "name": "transaction_date",
+              "type": "BIGINT"
+            },
+            {
+              "name": "membership_expire_date",
+              "type": "BIGINT"
+            },
+            {
+              "name": "is_cancel",
+              "type": "BIGINT"
+            }
+          ],
+          "sha256": "9804935cc2bcfd230c7d11349474aa54d2484dfcc611e3640abf3f5a869eccbb"
+        },
+        "sum_hash": "13207848413513195950612803",
+        "xor_hash": "9097357404449971983"
+      },
+      "user_logs": {
+        "content_fingerprint": "cbcc4a1b0b99ab873dd7e38f28300e1bf242e14ef4cc8f7e934dd4338a6aa0f5",
+        "row_count": 392106543,
+        "schema": [
+          {
+            "name": "msno",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "date",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_25",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_50",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_75",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_985",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_100",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_unq",
+            "type": "BIGINT"
+          },
+          {
+            "name": "total_secs",
+            "type": "DOUBLE"
+          }
+        ],
+        "source_parquet": {
+          "bytes": 6602059871,
+          "row_count": 392106543,
+          "schema": [
+            {
+              "name": "msno",
+              "type": "VARCHAR"
+            },
+            {
+              "name": "date",
+              "type": "BIGINT"
+            },
+            {
+              "name": "num_25",
+              "type": "BIGINT"
+            },
+            {
+              "name": "num_50",
+              "type": "BIGINT"
+            },
+            {
+              "name": "num_75",
+              "type": "BIGINT"
+            },
+            {
+              "name": "num_985",
+              "type": "BIGINT"
+            },
+            {
+              "name": "num_100",
+              "type": "BIGINT"
+            },
+            {
+              "name": "num_unq",
+              "type": "BIGINT"
+            },
+            {
+              "name": "total_secs",
+              "type": "DOUBLE"
+            }
+          ],
+          "sha256": "61581fd084ee6a9d464237abcafeef11c9fc35c794a76367979b4b81ebdac491"
+        },
+        "sum_hash": "3616404405454080701822668248",
+        "xor_hash": "13564826565156178700"
+      },
+      "user_logs_v2": {
+        "content_fingerprint": "1a7a83f4ddd6b9b3522a0def29d519ca1fb4792d3ca806e72a2e251404f979c1",
+        "row_count": 18396362,
+        "schema": [
+          {
+            "name": "msno",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "date",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_25",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_50",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_75",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_985",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_100",
+            "type": "BIGINT"
+          },
+          {
+            "name": "num_unq",
+            "type": "BIGINT"
+          },
+          {
+            "name": "total_secs",
+            "type": "DOUBLE"
+          }
+        ],
+        "source_parquet": {
+          "bytes": 768144309,
+          "row_count": 18396362,
+          "schema": [
+            {
+              "name": "msno",
+              "type": "VARCHAR"
+            },
+            {
+              "name": "date",
+              "type": "BIGINT"
+            },
+            {
+              "name": "num_25",
+              "type": "BIGINT"
+            },
+            {
+              "name": "num_50",
+              "type": "BIGINT"
+            },
+            {
+              "name": "num_75",
+              "type": "BIGINT"
+            },
+            {
+              "name": "num_985",
+              "type": "BIGINT"
+            },
+            {
+              "name": "num_100",
+              "type": "BIGINT"
+            },
+            {
+              "name": "num_unq",
+              "type": "BIGINT"
+            },
+            {
+              "name": "total_secs",
+              "type": "DOUBLE"
+            }
+          ],
+          "sha256": "8ec9eaab1b7d4269214c79767aa3046a8c28fe8ac85adf98a4ac485771d06461"
+        },
+        "sum_hash": "169635566493842662346972936",
+        "xor_hash": "11007435870800405718"
+      }
+    }
+  },
   "documentation_validation": {
     "documented_legacy_replacements": {
       "member.csv": "members_v3.csv",
@@ -22,7 +579,7 @@
     "status": "matched"
   },
   "raw_directory": "data/raw",
-  "schema_version": 1,
+  "schema_version": 2,
   "sources": {
     "members_v3": {
       "archive": "members_v3.csv.7z",
@@ -58,6 +615,7 @@
       ],
       "compressed_bytes_expected": 242308558,
       "converted_at": "2026-08-04T14:28:12.957356+00:00",
+      "database_table": "members_v3",
       "expected_rows": 6769473,
       "output": "members_v3.parquet",
       "parquet": {
@@ -91,7 +649,9 @@
         ],
         "sha256": "0c253e15e796dda347d5c959e3a19167aa771150f72e991080ac3a1a9ddbeaa3"
       },
-      "status": "canonical",
+      "parquet_present": false,
+      "parquet_removed_at": "2026-08-06T07:08:16.769180+00:00",
+      "status": "packed_into_database",
       "uncompressed_bytes_expected": 427921437
     },
     "sample_submission_v2": {
@@ -112,6 +672,7 @@
       ],
       "compressed_bytes_expected": 30666957,
       "converted_at": "2026-08-04T15:06:47.703546+00:00",
+      "database_table": "sample_submission_v2",
       "expected_rows": 907471,
       "output": "sample_submission_v2.parquet",
       "parquet": {
@@ -129,7 +690,9 @@
         ],
         "sha256": "e1ad7e1ffb5f1523b7a2693b2c623d6adee3210e08b89acd009ff6219d6a3743"
       },
-      "status": "canonical",
+      "parquet_present": false,
+      "parquet_removed_at": "2026-08-06T07:08:16.769180+00:00",
+      "status": "packed_into_database",
       "uncompressed_bytes_expected": 42651151
     },
     "sample_submission_zero": {
@@ -150,6 +713,7 @@
       ],
       "compressed_bytes_expected": 32828332,
       "converted_at": "2026-08-04T15:06:46.262823+00:00",
+      "database_table": "sample_submission_zero",
       "expected_rows": 970960,
       "output": "sample_submission_zero.parquet",
       "parquet": {
@@ -167,7 +731,9 @@
         ],
         "sha256": "8f6c4a378bb65f59373800dface60566ba4e4dae655e8a4afa1200cdcaa1d0c8"
       },
-      "status": "canonical",
+      "parquet_present": false,
+      "parquet_removed_at": "2026-08-06T07:08:16.769180+00:00",
+      "status": "packed_into_database",
       "uncompressed_bytes_expected": 45635134
     },
     "train": {
@@ -188,6 +754,7 @@
       ],
       "compressed_bytes_expected": 33563098,
       "converted_at": "2026-08-04T14:27:47.463989+00:00",
+      "database_table": "train",
       "expected_rows": 992931,
       "output": "train.parquet",
       "parquet": {
@@ -205,7 +772,9 @@
         ],
         "sha256": "916d23b666dc14074669fb348f1390012d8577f4da2e99142b7364b93734c37f"
       },
-      "status": "canonical",
+      "parquet_present": false,
+      "parquet_removed_at": "2026-08-06T07:08:16.769180+00:00",
+      "status": "packed_into_database",
       "uncompressed_bytes_expected": 46667771
     },
     "train_v2": {
@@ -226,6 +795,7 @@
       ],
       "compressed_bytes_expected": 32818991,
       "converted_at": "2026-08-04T14:28:14.608064+00:00",
+      "database_table": "train_v2",
       "expected_rows": 970960,
       "output": "train_v2.parquet",
       "parquet": {
@@ -243,7 +813,9 @@
         ],
         "sha256": "9a575310ebcb40b144093f8849fff0d0f98bdf61c8d796c45222841c6010ff21"
       },
-      "status": "canonical",
+      "parquet_present": false,
+      "parquet_removed_at": "2026-08-06T07:08:16.769180+00:00",
+      "status": "packed_into_database",
       "uncompressed_bytes_expected": 45635134
     },
     "transactions": {
@@ -292,6 +864,7 @@
       ],
       "compressed_bytes_expected": 707508779,
       "converted_at": "2026-08-04T14:33:38.176548+00:00",
+      "database_table": "transactions",
       "expected_rows": 21547746,
       "output": "transactions.parquet",
       "parquet": {
@@ -337,7 +910,9 @@
         ],
         "sha256": "c967057a754316ccd26c0c55c084bf975b850ec495519249e5ad92dc7a6f9ed6"
       },
-      "status": "canonical",
+      "parquet_present": false,
+      "parquet_removed_at": "2026-08-06T07:08:16.769180+00:00",
+      "status": "packed_into_database",
       "uncompressed_bytes_expected": 1729298376
     },
     "transactions_v2": {
@@ -386,6 +961,7 @@
       ],
       "compressed_bytes_expected": 48850410,
       "converted_at": "2026-08-04T14:33:42.116346+00:00",
+      "database_table": "transactions_v2",
       "expected_rows": 1431009,
       "output": "transactions_v2.parquet",
       "parquet": {
@@ -431,7 +1007,9 @@
         ],
         "sha256": "9804935cc2bcfd230c7d11349474aa54d2484dfcc611e3640abf3f5a869eccbb"
       },
-      "status": "canonical",
+      "parquet_present": false,
+      "parquet_removed_at": "2026-08-06T07:08:16.769180+00:00",
+      "status": "packed_into_database",
       "uncompressed_bytes_expected": 115394513
     },
     "user_logs": {
@@ -480,6 +1058,7 @@
       ],
       "compressed_bytes_expected": 7136060375,
       "converted_at": "2026-08-04T15:06:08.861713+00:00",
+      "database_table": "user_logs",
       "expected_rows": 392106543,
       "output": "user_logs.parquet",
       "parquet": {
@@ -525,7 +1104,9 @@
         ],
         "sha256": "61581fd084ee6a9d464237abcafeef11c9fc35c794a76367979b4b81ebdac491"
       },
-      "status": "canonical",
+      "parquet_present": false,
+      "parquet_removed_at": "2026-08-06T07:08:16.769180+00:00",
+      "status": "packed_into_database",
       "uncompressed_bytes_expected": 30514081415
     },
     "user_logs_v2": {
@@ -574,6 +1155,7 @@
       ],
       "compressed_bytes_expected": 685951221,
       "converted_at": "2026-08-04T15:06:44.662185+00:00",
+      "database_table": "user_logs_v2",
       "expected_rows": 18396362,
       "output": "user_logs_v2.parquet",
       "parquet": {
@@ -619,9 +1201,11 @@
         ],
         "sha256": "8ec9eaab1b7d4269214c79767aa3046a8c28fe8ac85adf98a4ac485771d06461"
       },
-      "status": "canonical",
+      "parquet_present": false,
+      "parquet_removed_at": "2026-08-06T07:08:16.769180+00:00",
+      "status": "packed_into_database",
       "uncompressed_bytes_expected": 1431465728
     }
   },
-  "updated_at": "2026-08-04T15:06:58.015914+00:00"
+  "updated_at": "2026-08-06T07:08:16.769180+00:00"
 }

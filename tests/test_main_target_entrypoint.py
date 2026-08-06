@@ -20,30 +20,29 @@ def _target_module() -> ModuleType:
     return module
 
 
-def _write_parquet(path: Path, query: str) -> None:
-    connection = duckdb.connect(":memory:")
+def _write_raw_table(db_path: Path, table: str, query: str) -> None:
+    connection = duckdb.connect(str(db_path))
     try:
-        escaped = str(path).replace("'", "''")
-        connection.execute(f"COPY ({query}) TO '{escaped}' (FORMAT parquet)")
+        connection.execute(f'CREATE TABLE "{table}" AS {query}')
     finally:
         connection.close()
 
 
-def test_target_chain_starts_from_canonical_parquet_and_exports_database(tmp_path) -> None:
+def test_target_chain_starts_from_canonical_duckdb_and_exports_database(tmp_path) -> None:
     module = _target_module()
     raw_dir = tmp_path / "raw"
     raw_dir.mkdir()
     sources = {
         "raw_train_v1": (
-            "train.parquet",
+            "train",
             "SELECT * FROM (VALUES ('a', 0), ('b', 0)) rows(msno, is_churn)",
         ),
         "raw_train_v2": (
-            "train_v2.parquet",
+            "train_v2",
             "SELECT * FROM (VALUES ('a', 1), ('c', 0)) rows(msno, is_churn)",
         ),
         "raw_transactions_v1": (
-            "transactions.parquet",
+            "transactions",
             (
                 "SELECT * FROM (VALUES ('a', 20170101, 20170201), "
                 "('b', 20170102, 20170202)) "
@@ -51,7 +50,7 @@ def test_target_chain_starts_from_canonical_parquet_and_exports_database(tmp_pat
             ),
         ),
         "raw_transactions_v2": (
-            "transactions_v2.parquet",
+            "transactions_v2",
             (
                 "SELECT * FROM (VALUES ('a', 20170301, 20170401), "
                 "('c', 20170302, 20170402)) "
@@ -59,15 +58,15 @@ def test_target_chain_starts_from_canonical_parquet_and_exports_database(tmp_pat
             ),
         ),
         "raw_user_logs_v1": (
-            "user_logs.parquet",
+            "user_logs",
             "SELECT * FROM (VALUES ('a', 20170101), ('b', 20170102)) rows(msno, date)",
         ),
         "raw_user_logs_v2": (
-            "user_logs_v2.parquet",
+            "user_logs_v2",
             "SELECT * FROM (VALUES ('a', 20170301), ('c', 20170302)) rows(msno, date)",
         ),
         "raw_members_v3": (
-            "members_v3.parquet",
+            "members_v3",
             (
                 "SELECT * FROM (VALUES ('a', 'male', 20160101), "
                 "('b', 'female', 20160102), ('c', NULL, 20160103)) "
@@ -75,12 +74,24 @@ def test_target_chain_starts_from_canonical_parquet_and_exports_database(tmp_pat
             ),
         ),
     }
-    for filename, query in sources.values():
-        _write_parquet(raw_dir / filename, query)
+    raw_db = raw_dir / "kkbox.duckdb"
+    for table, query in sources.values():
+        _write_raw_table(raw_db, table, query)
+    _write_raw_table(
+        raw_db,
+        "sample_submission_zero",
+        "SELECT 'a'::VARCHAR AS msno, 0::BIGINT AS is_churn",
+    )
+    _write_raw_table(
+        raw_db,
+        "sample_submission_v2",
+        "SELECT 'a'::VARCHAR AS msno, 0::BIGINT AS is_churn",
+    )
 
     config = SimpleNamespace(
         raw_dir=raw_dir,
-        inputs={name: filename for name, (filename, _) in sources.items()},
+        raw_db=raw_db,
+        inputs={name: table for name, (table, _) in sources.items()},
         version_pairs={
             "train": ("raw_train_v1", "raw_train_v2"),
             "transactions": ("raw_transactions_v1", "raw_transactions_v2"),
@@ -101,6 +112,10 @@ def test_target_chain_starts_from_canonical_parquet_and_exports_database(tmp_pat
     assert output_db.is_file()
     connection = duckdb.connect(str(output_db), read_only=True)
     try:
+        assert {row[0] for row in connection.execute("SHOW TABLES").fetchall()} == {
+            *module.MERGED_TABLES,
+            "user_id_map",
+        }
         assert connection.execute(
             "SELECT source_id, user_id FROM user_id_map ORDER BY source_id"
         ).fetchall() == [("a", 0), ("b", 1), ("c", 2)]
