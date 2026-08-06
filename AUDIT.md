@@ -7,7 +7,7 @@ blockers record the commit and verification that resolved them.
 
 - Severity: High
 - Status: resolved
-- Evidence: `README.md:38`, `src/main.py:6948`
+- Evidence: `README.md:38`, `.deprecated/src-legacy-2026-08-06/main.py:6948`
 - Risk: a clean checkout cannot create the table names expected by the legacy pipeline.
 - Resolution: `configs/pipeline.toml` maps canonical Parquet filenames to the exact legacy logical
   view names and declares every v1/v2 pair.
@@ -27,7 +27,9 @@ blockers record the commit and verification that resolved them.
 
 - Severity: High
 - Status: resolved
-- Evidence: `src/main.py:1041`, `src/main.py:1230`, `src/main.py:1408`
+- Evidence: `.deprecated/src-legacy-2026-08-06/main.py:1041`,
+  `.deprecated/src-legacy-2026-08-06/main.py:1230`, and
+  `.deprecated/src-legacy-2026-08-06/main.py:1408`
 - Risk: results depend on prior local DB contents and rerun order.
 - Resolution: every run recreates `data/work/kkbox.duckdb`; later-stage runs restore a verified
   immutable checkpoint instead of reusing prior DB state.
@@ -37,7 +39,8 @@ blockers record the commit and verification that resolved them.
 
 - Severity: Medium
 - Status: resolved
-- Evidence: legacy direct-entry blocks in `src/main.py` and `src/feature-engineer-for-ml.py`
+- Evidence: legacy direct-entry blocks in `.deprecated/src-legacy-2026-08-06/main.py` and
+  `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py`
 - Risk: scripts create or inspect different databases.
 - Resolution: all CLI stages pass the configured `data/work/kkbox.duckdb` path explicitly, and both
   legacy modules terminate before their stale direct-entry blocks can create or mutate a database.
@@ -180,7 +183,8 @@ blockers record the commit and verification that resolved them.
 
 - Severity: High
 - Status: resolved
-- Evidence: legacy `src/main.py` called transition filtering with `train_v1`/`train_v2` after merge
+- Evidence: legacy `.deprecated/src-legacy-2026-08-06/main.py` called transition filtering with
+  `train_v1`/`train_v2` after merge
   tables had been converted from string `msno` to integer IDs; canonical views are named
   `raw_train_v1` and `raw_train_v2`.
 - Risk: the legacy function returned after logging a missing table, leaving the intended cohort
@@ -261,7 +265,8 @@ blockers record the commit and verification that resolved them.
 
 - Severity: Medium
 - Status: resolved
-- Evidence: the prior `src/main.py` ordering used only `transaction_date` and
+- Evidence: the prior `.deprecated/src-legacy-2026-08-06/main.py` ordering used only
+  `transaction_date` and
   `membership_expire_date`; rows tied on both fields could still differ in cancellation, plan,
   price, amount, renewal, or payment method.
 - Risk: tied rows can receive different predecessor and sequence IDs across execution plans, changing
@@ -281,7 +286,8 @@ blockers record the commit and verification that resolved them.
 
 - Severity: Low
 - Status: resolved
-- Evidence: `src/feature-engineer-for-ml.py::validate_ml_features` logged 33 expected columns while
+- Evidence: `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py::validate_ml_features`
+  logged 33 expected columns while
   all final artifacts and `configs/pipeline.toml` require 34.
 - Risk: diagnostic output could send later research toward a nonexistent schema mismatch.
 - Resolution: update the validator documentation and log to 34 columns.
@@ -305,7 +311,9 @@ blockers record the commit and verification that resolved them.
 
 - Severity: High
 - Status: resolved
-- Evidence: the prior `src/main.py::exclude_consecutive_cancel_users` counted the anomaly subquery,
+- Evidence: the prior
+  `.deprecated/src-legacy-2026-08-06/main.py::exclude_consecutive_cancel_users` counted the anomaly
+  subquery,
   then evaluated it again to build the filter table; the stable-ID production run logged 151 users
   but removed 153.
 - Risk: the audit count and the materialized exclusion cohort could disagree, and each target table
@@ -342,7 +350,7 @@ blockers record the commit and verification that resolved them.
 
 - Severity: Medium
 - Status: resolved
-- Evidence: reviewer reproduction at `src/main.py:5374` found that
+- Evidence: reviewer reproduction at `.deprecated/src-legacy-2026-08-06/main.py:5374` found that
   `analyze_consecutive_cancel_transactions` projected only four transaction columns plus `rn`, then
   its next CTE ordered by `TRANSACTION_ORDER_BY`, which also references renewal, method, plan, price,
   and amount columns.
@@ -361,7 +369,8 @@ blockers record the commit and verification that resolved them.
 
 - Severity: Medium
 - Status: resolved
-- Evidence: reviewer inspection of `src/main.py:2632`, `src/main.py:2844`, and
+- Evidence: reviewer inspection of `.deprecated/src-legacy-2026-08-06/main.py:2632`,
+  `.deprecated/src-legacy-2026-08-06/main.py:2844`, and
   `src/kkbox/pipeline.py:278` found short CTAS ordering and an unordered `COPY (SELECT * ...)`.
 - Risk: content fingerprints could match while Parquet byte order and the recorded file SHA-256
   changed across equivalent runs, causing checkpoint verification or later research caching to fail.
@@ -395,7 +404,8 @@ blockers record the commit and verification that resolved them.
 
 - Severity: High
 - Status: resolved
-- Evidence: the `__main__` blocks in `src/main.py` and `src/feature-engineer-for-ml.py` referenced
+- Evidence: the `__main__` blocks in `.deprecated/src-legacy-2026-08-06/main.py` and
+  `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py` referenced
   `data/data.duckdb` and immediately executed long in-place mutation sequences.
 - Risk: following an old command could create a new database at the wrong path, mutate partial state,
   or export artifacts outside the manifest-controlled pipeline.
@@ -424,7 +434,8 @@ blockers record the commit and verification that resolved them.
 
 - Severity: High
 - Status: resolved
-- Evidence: `src/feature-engineer-for-ml.py:210`; the prior query always used the selected `p_tx`
+- Evidence: `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py:210`; the prior query always
+  used the selected `p_tx`
   transaction date as `log_start_date`, although the transaction and member feature functions
   already treat a cancel `p_tx` as a reversal and read plan data from `pp_tx`.
 - Risk: 11,510 users received a zero-day membership period and 3,139 received a negative period.
@@ -443,7 +454,7 @@ blockers record the commit and verification that resolved them.
 
 - Severity: High
 - Status: resolved
-- Evidence: `src/feature-engineer-for-ml.py:569` previously used
+- Evidence: `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py:569` previously used
   `DAYOFWEEK(date) BETWEEN 2 AND 6`; DuckDB numbers Sunday as 0, Monday as 1, and Saturday as 6.
 - Risk: `week_day_ratio` measured Tuesday through Saturday instead of the documented Monday through
   Friday. On the production cohort, 535,472 users changed, with mean absolute difference 0.1417 and
@@ -458,8 +469,10 @@ blockers record the commit and verification that resolved them.
 
 - Severity: High
 - Status: resolved
-- Evidence: `src/feature-engineer-for-ml.py:586`, `src/feature-engineer-for-ml.py:603`, and
-  `src/feature-engineer-for-ml.py:651`. Since logs satisfy `date < log_end_date`,
+- Evidence: `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py:586`,
+  `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py:603`, and
+  `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py:651`. Since logs satisfy
+  `date < log_end_date`,
   `days_before_expire = 0` never occurs; the former `[0, 6]` and `< 7` windows covered only six
   days, while the former first-week comparison included eight boundary dates. The numerator used an
   expiry-relative interval but the denominator used calendar weeks.
@@ -475,7 +488,8 @@ blockers record the commit and verification that resolved them.
 
 - Severity: High
 - Status: resolved
-- Evidence: `src/feature-engineer-for-ml.py:1068` previously logged the column count, eight selected
+- Evidence: `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py:1068` previously logged the
+  column count, eight selected
   NULL ratios, and a few min/max values but never raised. The pipeline checked only aggregate row,
   column, user, and NULL counts.
 - Risk: wrong weekdays, negative periods, out-of-range ratios, duplicate users, an altered schema,
@@ -484,7 +498,7 @@ blockers record the commit and verification that resolved them.
   values, binary domains, nonnegative duration/count features, and bounded ratios. Pipeline
   orchestration now enforces the full reference user set after each per-user feature table via
   `src/kkbox/pipeline.py:182`. Two invalid negative registration durations are clipped to zero at
-  `src/feature-engineer-for-ml.py:858`.
+  `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py:858`.
 - Verification: all four direct tests in `tests/test_ml_features.py`; the production validator passes
   677,903 rows, 34 columns, 677,903 unique users, no NULLs, valid domains, and finite values, then the
   separate unchanged 650,419-row provenance gate fails closed as intended.
@@ -508,7 +522,8 @@ blockers record the commit and verification that resolved them.
 
 - Severity: Medium
 - Status: open
-- Evidence: `src/feature-engineer-for-ml.py:789`; for cancel `p_tx` rows, payment plan and auto-renew
+- Evidence: `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py:789`; for cancel `p_tx`
+  rows, payment plan and auto-renew
   use `pp_tx`, while `payment_method_id` still uses the cancel `p_tx` as documented historically.
   The two payment methods differ for 138 production users.
 - Risk: one feature may describe the cancellation record while adjacent features describe the last
@@ -524,7 +539,8 @@ blockers record the commit and verification that resolved them.
 - Status: open
 - Evidence: `src/kkbox/pipeline.py:465` fixes the prior label to `v1.is_churn = 0`,
   `src/kkbox/pipeline.py:528` fixes the transaction cutoff to 2017-03-31, and
-  `src/main.py::add_march_2017_last_txn_info` fixes the expiry cohort to March 2017.
+  `.deprecated/src-legacy-2026-08-06/main.py::add_march_2017_last_txn_info` fixes the expiry cohort to
+  March 2017.
 - Risk: shifting this pipeline to another train/validation period can leak post-cutoff data or train
   on a silently selected population. The current model population is conditional on prior-period
   non-churn rather than the full churn population.
@@ -569,7 +585,8 @@ blockers record the commit and verification that resolved them.
 - Risk: a later implementation based on the plan would recreate KKBOX-AUD-033 even though the live
   code and formula reference had already been corrected.
 - Reproduction: compare the documented `CREATE TABLE user_last_txn` query with
-  `src/feature-engineer-for-ml.py::create_user_last_txn` for a cancel transaction.
+  `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py::create_user_last_txn` for a cancel
+  transaction.
 - Resolution: add the previous-transaction join and the same cancel-aware `CASE` expressions used by
   the implementation for `membership_period` and `log_start_date`.
 - Verification: the plan example now selects the previous valid transaction for cancels and retains
@@ -606,5 +623,54 @@ blockers record the commit and verification that resolved them.
   `src/kkbox/feature_engineering.py:414` enforces row count, uniqueness, NULL, reference count, and
   bidirectional user-set equality before the next method can run.
 - Verification: `tests/test_feature_engineering.py:101` proves a malformed first output raises
-  `FeatureEngineeringError` without invoking the downstream history step; the full suite reports 41
+  `FeatureEngineeringError` without invoking the downstream history step; the full suite reports 44
   passing tests.
+
+## KKBOX-AUD-045 — New composition root made historical audit paths ambiguous
+
+- Severity: Low
+- Status: resolved
+- Evidence: introducing the current chain composition at `src/main.py:20` reused the pathname that
+  older audit entries used for the archived 6,000-line transform script.
+- Risk: a reader following an old `src/main.py:<line>` citation would land in the new short entrypoint
+  and could conclude that the original evidence had been lost or fabricated.
+- Reproduction: compare the legacy citations with the current `src/main.py` line count after adding
+  the new composition root.
+- Resolution: repoint every historical `main.py` and `feature-engineer-for-ml.py` citation to the
+  immutable `.deprecated/src-legacy-2026-08-06/` snapshot.
+- Verification: repository search leaves active `src/main.py` references only for the new composition
+  root and its direct-execution tests; the full suite reports 44 passing tests.
+
+## KKBOX-AUD-046 — Direct feature export inherited physical table row order
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the initial `FeatureEngineer.export()` copied `ml_features` without an `ORDER BY`, while
+  the canonical pipeline exporter already sorted every column before writing Parquet.
+- Risk: `src/main.py` could export logically identical feature tables to byte-different Parquet files
+  when DuckDB physical row order changed, weakening reproducibility and content fingerprint checks.
+- Reproduction: create the same `ml_features` rows in different insertion orders and export through
+  the direct chain API.
+- Resolution: `src/kkbox/feature_engineering.py:276` exports from
+  `SELECT * FROM ml_features ORDER BY ALL` before the atomic file replacement.
+- Verification: `tests/test_feature_engineering.py:144` inserts users in reverse order and verifies
+  that direct Parquet output is ordered by `user_id`; the full suite reports 44 passing tests.
+
+## KKBOX-AUD-047 — Direct entrypoint could bypass the canonical stage manifest
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the first `src/main.py` composition root exported to configured
+  `data/processed/ml_features.parquet` by default, while only the canonical pipeline runner records
+  the `features.json` stage manifest.
+- Risk: a direct run could replace the canonical feature artifact without updating its recorded
+  input hash, schema, row count, or content fingerprint. `pipeline verify` would fail closed, but the
+  artifact and manifest would remain inconsistent until the pipeline ran again.
+- Reproduction: run the initial entrypoint without arguments after a valid canonical features stage,
+  then compare the Parquet fingerprint with `manifests/stages/features.json`.
+- Resolution: direct execution now builds and validates the DuckDB table without exporting by
+  default. Export requires an explicit `--output` path, whose help text and feature-engineering guide
+  warn that it does not update pipeline manifests; canonical output remains owned by
+  `kkbox pipeline run --from features --to features`.
+- Verification: `tests/test_main_entrypoint.py` proves both the no-export default and explicit-output
+  forwarding; CLI help exposes only the opt-in `--output` interface.

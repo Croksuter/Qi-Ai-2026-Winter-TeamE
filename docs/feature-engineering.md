@@ -83,6 +83,26 @@ registered as pure functions and therefore must be deterministic. The
 Both transformations build a staging table inside a transaction. Callable or
 SQL failures roll back without replacing the original table.
 
+## Executable composition root
+
+`src/main.py` contains the same granular feature sequence as executable Python
+instead of hiding it behind the pipeline runner:
+
+```bash
+uv run python src/main.py
+uv run python src/main.py --config configs/pipeline.toml
+uv run python src/main.py --output data/processed/experimental_ml_features.parquet
+```
+
+It reads the configured work database and builds and validates `ml_features`
+without exporting by default. `--output` enables an explicit manual or
+experimental Parquet export, but this direct path does not update the pipeline
+stage manifest. Produce the canonical `data/processed/ml_features.parquet` with
+`uv run kkbox pipeline run --from features --to features` instead. The work
+database must already contain the merge and transaction-sequence tables; raw
+ingest, merge, filters, and sequence construction remain owned by the pipeline
+runner.
+
 The pre-refactor source tree is preserved under
 `.deprecated/src-legacy-2026-08-06/`. Active orchestration must not import from
 that snapshot. Transitional SQL implementations live under

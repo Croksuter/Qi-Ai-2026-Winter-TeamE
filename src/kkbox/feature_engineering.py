@@ -273,7 +273,7 @@ class FeatureEngineer:
         try:
             escaped = str(partial).replace("'", "''")
             connection.execute(
-                f"COPY ml_features TO '{escaped}' "
+                f"COPY (SELECT * FROM ml_features ORDER BY ALL) TO '{escaped}' "
                 "(FORMAT parquet, COMPRESSION zstd, OVERWRITE_OR_IGNORE true)"
             )
         finally:

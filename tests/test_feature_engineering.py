@@ -146,7 +146,9 @@ def test_export_is_chainable_and_writes_parquet(tmp_path) -> None:
     output_path = tmp_path / "processed" / "ml_features.parquet"
     connection = duckdb.connect(str(db_path))
     try:
-        connection.execute("CREATE TABLE ml_features AS SELECT 1::BIGINT AS user_id")
+        connection.execute(
+            "CREATE TABLE ml_features AS SELECT * FROM (VALUES (2), (1)) rows(user_id)"
+        )
     finally:
         connection.close()
 
@@ -154,7 +156,10 @@ def test_export_is_chainable_and_writes_parquet(tmp_path) -> None:
 
     assert engineer.export(output_path) is engineer
     assert output_path.is_file()
-    assert duckdb.sql(f"SELECT count(*) FROM read_parquet('{output_path}')").fetchone()[0] == 1
+    assert duckdb.sql(f"SELECT list(user_id) FROM read_parquet('{output_path}')").fetchone()[0] == [
+        1,
+        2,
+    ]
     assert engineer.completed_steps == ("export",)
 
 

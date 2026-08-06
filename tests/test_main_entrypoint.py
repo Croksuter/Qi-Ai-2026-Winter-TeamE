@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+from types import ModuleType
+
+
+def _main_module() -> ModuleType:
+    project_root = Path(__file__).resolve().parents[1]
+    path = project_root / "src" / "main.py"
+    spec = importlib.util.spec_from_file_location("_kkbox_feature_main_test", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_build_ml_features_uses_granular_chain_and_optional_export(monkeypatch, tmp_path) -> None:
+    module = _main_module()
+    calls: list[object] = []
+
+    class FakeFeatureEngineer:
+        def __init__(self, *, db_path: Path) -> None:
+            calls.append(("init", db_path))
+            self.completed_steps = ("validate", "export")
+
+        def __getattr__(self, name: str):
+            def chain(*args):
+                calls.append((name, *args))
+                return self
+
+            return chain
+
+    monkeypatch.setattr(module, "FeatureEngineer", FakeFeatureEngineer)
+    db_path = tmp_path / "work.duckdb"
+    output_path = tmp_path / "ml_features.parquet"
+
+    engineer = module.build_ml_features(db_path, output_path=output_path)
+
+    assert isinstance(engineer, FakeFeatureEngineer)
+    assert calls == [
+        ("init", db_path),
+        ("last_transaction",),
+        ("membership_history",),
+        ("filter_logs",),
+        ("log_features",),
+        ("transaction_features",),
+        ("member_features",),
+        ("assemble",),
+        ("validate",),
+        ("export", output_path),
+    ]
+
+
+def test_main_loads_configured_work_db_without_implicit_export(monkeypatch, tmp_path) -> None:
+    module = _main_module()
+    config_path = tmp_path / "pipeline.toml"
+    work_db = tmp_path / "work.duckdb"
+    calls: list[object] = []
+
+    class Config:
+        def __init__(self) -> None:
+            self.work_db = work_db
+
+    class Engineer:
+        completed_steps = ("validate",)
+
+    monkeypatch.setattr(
+        module.PipelineConfig,
+        "load",
+        lambda path: calls.append(("config", path)) or Config(),
+    )
+    monkeypatch.setattr(
+        module,
+        "build_ml_features",
+        lambda db_path, *, output_path: calls.append(("build", db_path, output_path)) or Engineer(),
+    )
+
+    assert module.main(["--config", str(config_path)]) == 0
+    assert calls == [("config", config_path), ("build", work_db, None)]
+
+
+def test_main_exports_only_to_an_explicit_output(monkeypatch, tmp_path) -> None:
+    module = _main_module()
+    work_db = tmp_path / "work.duckdb"
+    output_path = tmp_path / "experimental.parquet"
+    calls: list[object] = []
+
+    class Config:
+        def __init__(self) -> None:
+            self.work_db = work_db
+
+    class Engineer:
+        completed_steps = ("validate", "export")
+
+    monkeypatch.setattr(module.PipelineConfig, "load", lambda path: Config())
+    monkeypatch.setattr(
+        module,
+        "build_ml_features",
+        lambda db_path, *, output_path: calls.append((db_path, output_path)) or Engineer(),
+    )
+
+    assert module.main(["--output", str(output_path)]) == 0
+    assert calls == [(work_db, output_path)]

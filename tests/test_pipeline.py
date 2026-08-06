@@ -263,5 +263,8 @@ def test_legacy_script_direct_execution_is_blocked(
 
     assert result.returncode != 0
     assert expected_message in result.stderr
-    assert not (project_root / "src" / script).exists()
+    if script == "main.py":
+        assert (project_root / "src" / script).is_file()
+    else:
+        assert not (project_root / "src" / script).exists()
     assert not (tmp_path / "data").exists()

@@ -53,9 +53,10 @@ checkpoint를 삭제하므로 `--from ingest`와만 함께 사용할 수 있다.
 configs/                 데이터 원본, 버전 대응, 최종 검증 계약
 docs/                    데이터 배치와 운영 설명
 manifests/               raw 및 단계별 무결성 manifest
-src/kkbox/               새 CLI와 orchestration 계층
-src/main.py              격리된 legacy transform 함수
-src/feature-engineer-for-ml.py
+src/kkbox/               CLI, canonical orchestration, feature API
+src/main.py              세부 체인으로 작성된 ML feature composition root
+.deprecated/src-legacy-2026-08-06/
+                         이전 src 전체의 immutable snapshot
 tests/                   신규 계약과 실패 경로 테스트
 AUDIT.md                 발견된 migration 위험과 상태
 ```
