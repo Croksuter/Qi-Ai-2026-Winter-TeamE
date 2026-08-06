@@ -80,6 +80,10 @@ def test_target_chain_copies_raw_duckdb_and_exports_database(tmp_path: Path) -> 
     )
 
     assert result.returncode == 0, result.stderr
+    assert "[set] START" in result.stdout
+    assert "[concat_tables] BEFORE table=train" in result.stdout
+    assert "[map] COMPARE table=members_merge column=gender" in result.stdout
+    assert "[export] DONE elapsed=" in result.stdout
     assert hashlib.sha256(raw_db.read_bytes()).hexdigest() == raw_hash
     output_db = tmp_path / "data" / "work" / "kkbox.merged.duckdb"
     assert output_db.is_file()

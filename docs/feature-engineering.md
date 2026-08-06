@@ -26,6 +26,38 @@ coarser `build_user_context()`, `build_log_features()`,
 `build_transaction_features()`, and `build_member_features()` methods remain as
 convenience groups.
 
+## Per-method observability
+
+Every concrete chain step logs its target scope and lifecycle by default:
+
+```text
+[map] START db=data/work/kkbox.duckdb tables=ml_features columns=score,double_score
+[map] BEFORE table=ml_features rows=650,419 columns=34
+[map] BEFORE table=ml_features column=score type=BIGINT nulls=0 approx_unique=...
+[map] PROGRESS transform running
+[map] AFTER table=ml_features column=double_score type=BIGINT nulls=0 approx_unique=...
+[map] COMPARE table=ml_features rows=650,419->650,419 delta=+0 columns=34->35 added=['double_score']
+[map] COMPARE table=ml_features column=double_score state=created
+[map] DONE elapsed=1.234s
+```
+
+Long-running methods emit an elapsed-time heartbeat every five seconds. Each
+target column includes its type, NULL count, approximate distinct count,
+minimum, maximum, and an order-independent content fingerprint. The comparison
+reports row and schema deltas plus whether profiled column content changed.
+Failed methods emit the same final snapshot and comparison before `ERROR`, so a
+rollback can be checked directly.
+
+The same structured values are retained in `engineer.operation_history` for
+programmatic inspection. Each record contains the method name, status, target
+scope, elapsed time, before/after snapshots, comparison, and any error. Returned
+history values are detached copies and cannot mutate the engineer's records.
+
+For a quieter exploratory run, disable console logs and history with
+`FeatureEngineer(..., log_steps=False)`. Keep lifecycle logs but skip the
+column-level aggregate scans with `profile_columns=False`. The heartbeat cadence
+is configurable with `progress_interval=<seconds>`.
+
 ## Row filters
 
 Use a trusted DuckDB SQL predicate for native execution:

@@ -952,3 +952,59 @@ blockers record the commit and verification that resolved them.
 - Verification: `tests/test_main_target_entrypoint.py` asserts the file has no `PipelineConfig`,
   `argparse`, or builder wrapper, then executes the exact script against a nine-table fixture and
   proves the canonical raw DB is unchanged.
+
+## KKBOX-AUD-064 — Fluent transforms had no target-level execution evidence
+
+- Severity: Medium
+- Status: resolved
+- Evidence: public `FeatureEngineer` methods previously returned only success or an exception. A
+  long table rewrite did not identify the table and columns being scanned, expose progress, or show
+  whether row counts, schema, NULLs, cardinality, or content changed.
+- Risk: expensive production transforms could appear stalled, and an unexpected row or value change
+  required separate ad hoc queries after the method had already completed or rolled back.
+- Reproduction: run a `map()`, `filter()`, or relational transform from the fluent chain before this
+  change and inspect stdout and the engineer instance; neither contains before/after evidence.
+- Resolution: `src/kkbox/transforms.py:990` wraps concrete chain methods with start, target overview,
+  progress heartbeat, final overview, comparison, and completion/error events. Column profiles at
+  `src/kkbox/transforms.py:1192` record type, NULL count, approximate distinct count, range, and an
+  order-independent value fingerprint. Detached structured records remain available through
+  `operation_history`; `log_steps=False` and `profile_columns=False` provide explicit cost controls.
+- Verification: `tests/test_database_transforms.py:297` verifies target-column output and structured
+  comparison, line 345 verifies failed-operation evidence after rollback, and line 364 verifies the
+  logging opt-out. The executable target fixture also asserts representative chain-stage logs.
+
+## KKBOX-AUD-065 — Console output failure could change transform behavior
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the first observation wrapper called unguarded `print(..., flush=True)` before, during,
+  and after every transform. A closed stdout pipe could raise `BrokenPipeError` before SQL execution
+  or replace the original transform exception while emitting its error report.
+- Risk: piping a long job to a consumer that exits early could abort valid database work, while an
+  error-reporting failure could hide the actual DuckDB failure and its rollback result.
+- Reproduction: replace `builtins.print` with a function that raises `BrokenPipeError`, then execute a
+  successful `sql()` followed by a failing `sql()`.
+- Resolution: `src/kkbox/transforms.py:1431` treats console emission as best-effort, disables later
+  output after the first stream failure, and keeps structured `operation_history` independent from
+  stdout. `summary()` and `table_summary()` route their human-readable rows through the same emitter.
+- Verification: `tests/test_database_transforms.py:375` proves a closed console neither aborts a
+  summary or successful update nor masks the following `FeatureEngineeringError`. The dedicated
+  reviewer found the remaining raw summary `print()` on the first re-review and approved only after
+  that path was covered.
+
+## KKBOX-AUD-066 — Target example drifted from the merged-table naming contract
+
+- Severity: Medium
+- Status: resolved
+- Evidence: an intermediate edit changed the direct target's destinations from `train_merge`,
+  `transactions_merge`, `user_logs_merge`, and `members_merge` to the raw-style singular names, then
+  changed its integration test to accept that output. `src/kkbox/pipeline.py:32` still defines the
+  canonical merged-table names, and ML feature stages consume those names.
+- Risk: the example completed successfully but its exported DuckDB could not feed the established
+  merge-to-feature contract without another rename migration.
+- Reproduction: execute the intermediate target and run `SHOW TABLES`; no `*_merge` relation exists.
+- Resolution: `src/main_target.py:10` keeps the direct top-level fluent chain while restoring one
+  shared `merged_tables` tuple and all downstream references to the canonical `*_merge` names.
+- Verification: `tests/test_main_target_entrypoint.py` executes the exact target, verifies all four
+  merged relations and their values, and now also checks representative method logs. The dedicated
+  reviewer identified the drift before commit.

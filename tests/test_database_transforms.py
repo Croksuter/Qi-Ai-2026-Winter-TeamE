@@ -292,3 +292,106 @@ def test_batch_map_cannot_overwrite_user_key(tmp_path, method_name) -> None:
         )
 
     assert _rows(db_path, "SELECT * FROM features") == [(1,)]
+
+
+def test_method_log_profiles_target_column_and_compares_result(
+    tmp_path,
+    capsys,
+) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(
+        db_path,
+        "CREATE TABLE members AS SELECT * FROM "
+        "(VALUES (1, 'male'), (2, NULL)) rows(user_id, gender)",
+    )
+    engineer = FeatureEngineer(db_path, progress_interval=0.01)
+
+    engineer.map(
+        tables=("members",),
+        cols=("gender",),
+        func=lambda gender: -1 if gender is None else 0,
+        return_types=("BIGINT",),
+    )
+
+    output = capsys.readouterr().out
+    assert "[map] START" in output
+    assert "tables=members columns=gender" in output
+    assert "[map] BEFORE table=members rows=2 columns=2" in output
+    assert "[map] BEFORE table=members column=gender type=VARCHAR" in output
+    assert "[map] PROGRESS transform running" in output
+    assert "[map] AFTER table=members column=gender type=BIGINT" in output
+    assert "[map] COMPARE table=members rows=2->2 delta=+0" in output
+    assert "[map] COMPARE table=members column=gender" in output
+    assert "content_changed=true" in output
+    assert "[map] DONE elapsed=" in output
+
+    record = engineer.operation_history[-1]
+    comparison = record["comparison"]["tables"]["members"]
+    assert record["operation"] == "map"
+    assert record["status"] == "completed"
+    assert record["targets"] == {
+        "tables": ("members",),
+        "columns": ("gender",),
+        "destination": None,
+    }
+    assert comparison["row_count_delta"] == 0
+    assert comparison["type_changes"]["gender"] == {
+        "before": "VARCHAR",
+        "after": "BIGINT",
+    }
+    assert comparison["target_columns"]["gender"]["content_changed"] is True
+
+
+def test_failed_method_log_records_unchanged_result(tmp_path, capsys) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(db_path, "CREATE TABLE features AS SELECT 1::BIGINT AS score")
+    engineer = FeatureEngineer(db_path)
+
+    with pytest.raises(FeatureEngineeringError, match="SQL step failed"):
+        engineer.sql("UPDATE missing_table SET score = 2")
+
+    output = capsys.readouterr().out
+    assert "[sql] START" in output
+    assert "[sql] AFTER table=features rows=1 columns=1" in output
+    assert "[sql] COMPARE table=features rows=1->1 delta=+0" in output
+    assert "[sql] ERROR elapsed=" in output
+    record = engineer.operation_history[-1]
+    assert record["status"] == "failed"
+    assert record["comparison"]["tables"]["features"]["row_count_delta"] == 0
+    assert "FeatureEngineeringError" in record["error"]
+
+
+def test_method_logging_can_be_disabled(tmp_path, capsys) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(db_path, "CREATE TABLE features AS SELECT 1::BIGINT AS score")
+    engineer = FeatureEngineer(db_path, log_steps=False)
+
+    engineer.sql("UPDATE features SET score = 2")
+
+    assert capsys.readouterr().out == ""
+    assert engineer.operation_history == ()
+
+
+def test_console_failure_does_not_abort_or_mask_transform(tmp_path, monkeypatch) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(db_path, "CREATE TABLE features AS SELECT 1::BIGINT AS score")
+    engineer = FeatureEngineer(db_path)
+
+    def fail_console(*args, **kwargs) -> None:
+        del args, kwargs
+        raise BrokenPipeError("closed consumer")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("builtins.print", fail_console)
+        engineer.summary()
+        engineer.sql("UPDATE features SET score = 2")
+        with pytest.raises(FeatureEngineeringError, match="SQL step failed"):
+            engineer.sql("UPDATE missing_table SET score = 3")
+
+    assert _rows(db_path, "SELECT score FROM features") == [(2,)]
+    assert [record["status"] for record in engineer.operation_history] == [
+        "completed",
+        "completed",
+        "failed",
+    ]
+    assert "FeatureEngineeringError" in engineer.operation_history[-1]["error"]

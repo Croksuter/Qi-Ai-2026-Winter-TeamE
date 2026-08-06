@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
+import inspect
+import json
 import os
 import shutil
+import threading
 from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 from datetime import datetime, timedelta
+from functools import wraps
 from pathlib import Path
+from time import perf_counter
 from typing import Any, Literal, Self
 from uuid import uuid4
 
@@ -15,6 +22,29 @@ import duckdb
 
 class DuckDBTransformError(RuntimeError):
     """Raised when a fluent database transform cannot satisfy its contract."""
+
+
+def _observed(method: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap one public chain method with structured before/after reporting."""
+
+    signature = inspect.signature(method)
+
+    @wraps(method)
+    def wrapper(self: DuckDBTransformer, *args: Any, **kwargs: Any) -> Any:
+        if not self._log_steps or self._observation_depth:
+            return method(self, *args, **kwargs)
+        bound = signature.bind(self, *args, **kwargs)
+        bound.apply_defaults()
+        arguments = {
+            name: value for name, value in bound.arguments.items() if name != "self"
+        }
+        return self._execute_observed(
+            method.__name__,
+            arguments,
+            lambda: method(self, *args, **kwargs),
+        )
+
+    return wrapper
 
 
 class DuckDBTransformer:
@@ -27,11 +57,26 @@ class DuckDBTransformer:
     error_type: type[DuckDBTransformError] = DuckDBTransformError
     protected_columns: frozenset[str] = frozenset()
 
-    def __init__(self, db_path: str | Path) -> None:
+    def __init__(
+        self,
+        db_path: str | Path,
+        *,
+        log_steps: bool = True,
+        profile_columns: bool = True,
+        progress_interval: float = 5.0,
+    ) -> None:
         self.db_path = Path(db_path)
         self._completed_steps: list[str] = []
         self._preserve_order = True
         self._last_summary: dict[str, dict[str, Any]] = {}
+        self._log_steps = log_steps
+        self._profile_columns = profile_columns
+        self._progress_interval = float(progress_interval)
+        if self._progress_interval <= 0:
+            raise self._error("progress_interval must be greater than zero")
+        self._console_logging_enabled = True
+        self._observation_depth = 0
+        self._operation_history: list[dict[str, Any]] = []
 
     @property
     def completed_steps(self) -> tuple[str, ...]:
@@ -45,6 +90,13 @@ class DuckDBTransformer:
 
         return {name: dict(values) for name, values in self._last_summary.items()}
 
+    @property
+    def operation_history(self) -> tuple[dict[str, Any], ...]:
+        """Return detached copies of per-method before/after reports."""
+
+        return tuple(deepcopy(record) for record in self._operation_history)
+
+    @_observed
     def set(
         self,
         *,
@@ -85,6 +137,7 @@ class DuckDBTransformer:
         self._completed_steps.append("set")
         return self
 
+    @_observed
     def load_parquet(
         self,
         sources: Mapping[str, str | Path],
@@ -132,11 +185,13 @@ class DuckDBTransformer:
         self._completed_steps.append("load_parquet")
         return self
 
+    @_observed
     def summary(self, *, emit: bool = True) -> Self:
         """Collect an exact row/column summary for every relation."""
 
         return self.table_summary(tables="all", emit=emit, step_name="summary")
 
+    @_observed
     def table_summary(
         self,
         tables: str | Sequence[str] = "all",
@@ -167,13 +222,16 @@ class DuckDBTransformer:
         self._last_summary = summary
         if emit:
             for table, values in summary.items():
-                print(
+                self._emit_operation(
+                    step_name,
+                    "SUMMARY",
                     f"{table}: rows={values['row_count']:,}, "
-                    f"columns={values['column_count']}"
+                    f"columns={values['column_count']}",
                 )
         self._completed_steps.append(step_name)
         return self
 
+    @_observed
     def concat_tables(
         self,
         src: str | Sequence[str],
@@ -253,6 +311,7 @@ class DuckDBTransformer:
         self._completed_steps.append(f"concat:{dst}")
         return self
 
+    @_observed
     def merge_table(
         self,
         src: Sequence[str],
@@ -306,6 +365,7 @@ class DuckDBTransformer:
         self._completed_steps.append(f"merge:{dst}")
         return self
 
+    @_observed
     def create_unique_id(
         self,
         base_ids: Sequence[tuple[str, str]],
@@ -420,6 +480,7 @@ class DuckDBTransformer:
         self._completed_steps.append(f"create_unique_id:{id_map}")
         return self
 
+    @_observed
     def intersect_tables(
         self,
         tables: Sequence[str],
@@ -487,6 +548,7 @@ class DuckDBTransformer:
         self._completed_steps.append("intersect_tables")
         return self
 
+    @_observed
     def rename_col(
         self,
         tables: str | Sequence[str] = "all",
@@ -567,6 +629,7 @@ class DuckDBTransformer:
         self._completed_steps.append("rename_col")
         return self
 
+    @_observed
     def remove_col(
         self,
         tables: str | Sequence[str] = "all",
@@ -614,6 +677,7 @@ class DuckDBTransformer:
         self._completed_steps.append("remove_col")
         return self
 
+    @_observed
     def duplicate_col(
         self,
         tables: str | Sequence[str] = "all",
@@ -684,6 +748,7 @@ class DuckDBTransformer:
         self._completed_steps.append("duplicate_col")
         return self
 
+    @_observed
     def map_columns(
         self,
         *,
@@ -810,6 +875,7 @@ class DuckDBTransformer:
         self._completed_steps.append("map_columns")
         return self
 
+    @_observed
     def format_datetime(
         self,
         *,
@@ -887,6 +953,7 @@ class DuckDBTransformer:
         self._completed_steps.append("format_datetime")
         return self
 
+    @_observed
     def sql(self, query: str) -> Self:
         """Execute trusted DuckDB SQL as one transactional chain step."""
 
@@ -908,6 +975,7 @@ class DuckDBTransformer:
         self._completed_steps.append("sql")
         return self
 
+    @_observed
     def export_database(self, db_path: str | Path, *, overwrite: bool = False) -> Self:
         """Atomically copy the complete current DuckDB database."""
 
@@ -918,6 +986,494 @@ class DuckDBTransformer:
         self._copy_database(self.db_path, destination, overwrite=overwrite)
         self._completed_steps.append("export_database")
         return self
+
+    def _execute_observed(
+        self,
+        operation: str,
+        arguments: Mapping[str, Any],
+        invoke: Callable[[], Any],
+    ) -> Any:
+        scope = self._operation_scope(operation, arguments)
+        started_at = datetime.now().astimezone().isoformat()
+        started = perf_counter()
+        self._emit_operation(
+            operation,
+            "START",
+            f"db={self.db_path} {self._format_scope(scope)}",
+        )
+        stop_progress = threading.Event()
+
+        def report_progress() -> None:
+            while not stop_progress.wait(self._progress_interval):
+                self._emit_operation(
+                    operation,
+                    "PROGRESS",
+                    f"elapsed={perf_counter() - started:.1f}s",
+                )
+
+        progress = threading.Thread(
+            target=report_progress,
+            name=f"kkbox-{operation}-progress",
+            daemon=True,
+        )
+        progress.start()
+        try:
+            self._emit_operation(operation, "PROGRESS", "profiling targets before transform")
+            before = self._capture_operation_snapshot(scope)
+            self._emit_snapshot(operation, "BEFORE", before)
+            self._emit_operation(operation, "PROGRESS", "transform running")
+            self._observation_depth += 1
+            try:
+                try:
+                    result = invoke()
+                except Exception as error:
+                    self._emit_operation(
+                        operation,
+                        "PROGRESS",
+                        "profiling targets after failed transform",
+                    )
+                    after = self._capture_operation_snapshot(scope)
+                    comparison = self._compare_operation_snapshots(before, after)
+                    elapsed = perf_counter() - started
+                    record = {
+                        "operation": operation,
+                        "status": "failed",
+                        "started_at": started_at,
+                        "duration_seconds": elapsed,
+                        "targets": deepcopy(scope),
+                        "before": before,
+                        "after": after,
+                        "comparison": comparison,
+                        "error": f"{type(error).__name__}: {error}",
+                    }
+                    self._operation_history.append(record)
+                    self._emit_snapshot(operation, "AFTER", after)
+                    self._emit_comparison(operation, comparison)
+                    self._emit_operation(
+                        operation,
+                        "ERROR",
+                        f"elapsed={elapsed:.3f}s {type(error).__name__}: {error}",
+                    )
+                    raise
+            finally:
+                self._observation_depth -= 1
+
+            self._emit_operation(operation, "PROGRESS", "profiling final targets")
+            after = self._capture_operation_snapshot(scope)
+            comparison = self._compare_operation_snapshots(before, after)
+            elapsed = perf_counter() - started
+            record = {
+                "operation": operation,
+                "status": "completed",
+                "started_at": started_at,
+                "duration_seconds": elapsed,
+                "targets": deepcopy(scope),
+                "before": before,
+                "after": after,
+                "comparison": comparison,
+            }
+            self._operation_history.append(record)
+            self._emit_snapshot(operation, "AFTER", after)
+            self._emit_comparison(operation, comparison)
+            self._emit_operation(operation, "DONE", f"elapsed={elapsed:.3f}s")
+            return result
+        finally:
+            stop_progress.set()
+            progress.join()
+
+    def _operation_scope(
+        self,
+        operation: str,
+        arguments: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        tables: str | tuple[str, ...] = "all"
+        columns: tuple[str, ...] = ()
+        destination: str | None = None
+
+        if operation == "load_parquet":
+            sources = arguments.get("sources")
+            tables = tuple(sources) if isinstance(sources, Mapping) else ()
+        elif operation == "table_summary":
+            tables = self._scope_names(arguments.get("tables", "all"))
+        elif operation in {"concat_tables", "merge_table"}:
+            tables = self._scope_names(arguments.get("src"))
+            destination = str(arguments.get("dst"))
+            tables = self._merge_scope_names(tables, (destination,))
+            key_name = (
+                arguments.get("key")
+                if operation == "concat_tables"
+                else arguments.get("on")
+            )
+            columns = self._scope_names(key_name, allow_all=False)
+        elif operation == "create_unique_id":
+            pairs = tuple(arguments.get("base_ids") or ())
+            tables = tuple(str(table) for table, _ in pairs)
+            id_map = str(arguments.get("id_map"))
+            tables = self._merge_scope_names(tables, (id_map,))
+            columns = self._deduplicate_names(
+                *(str(column) for _, column in pairs),
+                str(arguments.get("id_col")),
+            )
+        elif operation == "intersect_tables":
+            tables = self._scope_names(arguments.get("tables"))
+            columns = self._scope_names(arguments.get("on"), allow_all=False)
+        elif operation == "rename_col":
+            tables = self._scope_names(arguments.get("tables", "all"))
+            mappings = tuple(arguments.get("map") or ())
+            columns = self._deduplicate_names(
+                *(str(name) for pair in mappings for name in pair)
+            )
+        elif operation in {"remove_col", "format_datetime"}:
+            tables = self._scope_names(arguments.get("tables", "all"))
+            columns = self._scope_names(arguments.get("cols"), allow_all=False)
+        elif operation == "duplicate_col":
+            tables = self._scope_names(arguments.get("tables", "all"))
+            sources = self._scope_names(arguments.get("cols"), allow_all=False)
+            suffix = str(arguments.get("suffix", "_copy"))
+            columns = self._deduplicate_names(
+                *sources,
+                *(f"{column}{suffix}" for column in sources),
+            )
+        elif operation == "map_columns":
+            tables = self._scope_names(arguments.get("tables", "all"))
+            outputs = self._scope_names(arguments.get("cols"), allow_all=False)
+            inputs = self._scope_names(
+                arguments.get("inputs") or outputs,
+                allow_all=False,
+            )
+            columns = self._deduplicate_names(*inputs, *outputs)
+        elif operation == "export_database":
+            destination = str(arguments.get("db_path"))
+
+        if operation == "set" and arguments.get("temp_db_path") is not None:
+            destination = str(arguments["temp_db_path"])
+
+        return {
+            "tables": tables,
+            "columns": columns,
+            "destination": destination,
+        }
+
+    def _capture_operation_snapshot(self, scope: Mapping[str, Any]) -> dict[str, Any]:
+        snapshot: dict[str, Any] = {
+            "database": str(self.db_path),
+            "database_exists": self.db_path.is_file(),
+            "tables": {},
+        }
+        if not self.db_path.is_file():
+            return snapshot
+
+        try:
+            connection = self._connect(read_only=True)
+            try:
+                available = self._relation_names(connection)
+                requested = scope.get("tables", "all")
+                selected = available if requested == "all" else tuple(requested)
+                columns = tuple(scope.get("columns") or ())
+                table_snapshots: dict[str, dict[str, Any]] = {}
+                for table in selected:
+                    if table not in available:
+                        table_snapshots[table] = {"exists": False}
+                        continue
+                    table_snapshots[table] = self._capture_table_snapshot(
+                        connection,
+                        table,
+                        columns,
+                    )
+                snapshot["tables"] = table_snapshots
+            finally:
+                connection.close()
+        # Observability must never turn a successful transform into a failure.
+        # A snapshot can fail for any driver, filesystem, or concurrent-lock error.
+        except Exception as error:  # noqa: BLE001
+            snapshot["error"] = f"{type(error).__name__}: {error}"
+        return snapshot
+
+    def _capture_table_snapshot(
+        self,
+        connection: duckdb.DuckDBPyConnection,
+        table: str,
+        target_columns: tuple[str, ...],
+    ) -> dict[str, Any]:
+        schema = self._table_schema(connection, table)
+        table_sql = self._quote_identifier(table)
+        existing_targets = tuple(
+            column for column in target_columns if column in schema
+        )
+        expressions = ["count(*)"]
+        if self._profile_columns:
+            for column in existing_targets:
+                column_sql = self._quote_identifier(column)
+                expressions.extend(
+                    (
+                        f"count(*) FILTER (WHERE {column_sql} IS NULL)",
+                        f"approx_count_distinct({column_sql})",
+                        f"min(CAST({column_sql} AS VARCHAR))",
+                        f"max(CAST({column_sql} AS VARCHAR))",
+                        f"bit_xor(hash({column_sql}))",
+                        f"sum(hash({column_sql})::HUGEINT)",
+                    )
+                )
+        values = connection.execute(
+            f"SELECT {', '.join(expressions)} FROM {table_sql}"
+        ).fetchone()
+        row_count = values[0]
+        profiles: dict[str, dict[str, Any]] = {}
+        offset = 1
+        for column in target_columns:
+            if column not in schema:
+                profiles[column] = {"exists": False}
+                continue
+            profile: dict[str, Any] = {
+                "exists": True,
+                "type": schema[column],
+            }
+            if self._profile_columns:
+                null_count, approx_unique, minimum, maximum, xor_hash, sum_hash = values[
+                    offset : offset + 6
+                ]
+                offset += 6
+                payload = json.dumps(
+                    {
+                        "rows": row_count,
+                        "type": schema[column],
+                        "nulls": null_count,
+                        "xor": str(xor_hash),
+                        "sum": str(sum_hash),
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode()
+                profile.update(
+                    {
+                        "null_count": null_count,
+                        "approx_unique": approx_unique,
+                        "min": minimum,
+                        "max": maximum,
+                        "value_fingerprint": hashlib.sha256(payload).hexdigest(),
+                    }
+                )
+            profiles[column] = profile
+        return {
+            "exists": True,
+            "row_count": row_count,
+            "column_count": len(schema),
+            "schema": tuple(schema.items()),
+            "target_columns": profiles,
+        }
+
+    @staticmethod
+    def _compare_operation_snapshots(
+        before: Mapping[str, Any],
+        after: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        before_tables = before.get("tables", {})
+        after_tables = after.get("tables", {})
+        comparison: dict[str, Any] = {"tables": {}}
+        for table in dict.fromkeys((*before_tables, *after_tables)):
+            old = before_tables.get(table, {"exists": False})
+            new = after_tables.get(table, {"exists": False})
+            if not old.get("exists") or not new.get("exists"):
+                state = (
+                    "created"
+                    if new.get("exists")
+                    else "removed" if old.get("exists") else "missing"
+                )
+                comparison["tables"][table] = {"state": state}
+                continue
+            old_schema = dict(old.get("schema", ()))
+            new_schema = dict(new.get("schema", ()))
+            columns_added = tuple(column for column in new_schema if column not in old_schema)
+            columns_removed = tuple(column for column in old_schema if column not in new_schema)
+            type_changes = {
+                column: {"before": old_schema[column], "after": new_schema[column]}
+                for column in old_schema.keys() & new_schema.keys()
+                if old_schema[column] != new_schema[column]
+            }
+            column_comparison: dict[str, Any] = {}
+            old_profiles = old.get("target_columns", {})
+            new_profiles = new.get("target_columns", {})
+            for column in dict.fromkeys((*old_profiles, *new_profiles)):
+                old_profile = old_profiles.get(column, {"exists": False})
+                new_profile = new_profiles.get(column, {"exists": False})
+                if not old_profile.get("exists") or not new_profile.get("exists"):
+                    state = (
+                        "created"
+                        if new_profile.get("exists")
+                        else "removed" if old_profile.get("exists") else "missing"
+                    )
+                    column_comparison[column] = {"state": state}
+                    continue
+                column_comparison[column] = {
+                    "state": "retained",
+                    "type_before": old_profile.get("type"),
+                    "type_after": new_profile.get("type"),
+                    "null_count_before": old_profile.get("null_count"),
+                    "null_count_after": new_profile.get("null_count"),
+                    "approx_unique_before": old_profile.get("approx_unique"),
+                    "approx_unique_after": new_profile.get("approx_unique"),
+                    "min_before": old_profile.get("min"),
+                    "min_after": new_profile.get("min"),
+                    "max_before": old_profile.get("max"),
+                    "max_after": new_profile.get("max"),
+                    "content_changed": (
+                        old_profile.get("value_fingerprint")
+                        != new_profile.get("value_fingerprint")
+                        if "value_fingerprint" in old_profile
+                        and "value_fingerprint" in new_profile
+                        else None
+                    ),
+                }
+            old_rows = old.get("row_count")
+            new_rows = new.get("row_count")
+            comparison["tables"][table] = {
+                "state": "retained",
+                "row_count_before": old_rows,
+                "row_count_after": new_rows,
+                "row_count_delta": (
+                    new_rows - old_rows
+                    if isinstance(old_rows, int) and isinstance(new_rows, int)
+                    else None
+                ),
+                "column_count_before": old.get("column_count"),
+                "column_count_after": new.get("column_count"),
+                "columns_added": columns_added,
+                "columns_removed": columns_removed,
+                "type_changes": type_changes,
+                "target_columns": column_comparison,
+            }
+        return comparison
+
+    def _emit_snapshot(
+        self,
+        operation: str,
+        phase: str,
+        snapshot: Mapping[str, Any],
+    ) -> None:
+        if snapshot.get("error"):
+            self._emit_operation(operation, phase, f"snapshot_error={snapshot['error']}")
+            return
+        if not snapshot.get("database_exists"):
+            self._emit_operation(operation, phase, f"database_missing={snapshot['database']}")
+            return
+        for table, values in snapshot.get("tables", {}).items():
+            if not values.get("exists"):
+                self._emit_operation(operation, phase, f"table={table} missing")
+                continue
+            self._emit_operation(
+                operation,
+                phase,
+                f"table={table} rows={values['row_count']:,} "
+                f"columns={values['column_count']}",
+            )
+            for column, profile in values.get("target_columns", {}).items():
+                if not profile.get("exists"):
+                    self._emit_operation(
+                        operation,
+                        phase,
+                        f"table={table} column={column} missing",
+                    )
+                    continue
+                detail = f"table={table} column={column} type={profile['type']}"
+                if "null_count" in profile:
+                    detail += (
+                        f" nulls={profile['null_count']:,} "
+                        f"approx_unique={profile['approx_unique']:,} "
+                        f"min={profile['min']!r} max={profile['max']!r}"
+                    )
+                self._emit_operation(operation, phase, detail)
+
+    def _emit_comparison(
+        self,
+        operation: str,
+        comparison: Mapping[str, Any],
+    ) -> None:
+        for table, values in comparison.get("tables", {}).items():
+            if values["state"] != "retained":
+                self._emit_operation(
+                    operation,
+                    "COMPARE",
+                    f"table={table} state={values['state']}",
+                )
+                continue
+            detail = (
+                f"table={table} rows={values['row_count_before']:,}"
+                f"->{values['row_count_after']:,} delta={values['row_count_delta']:+,} "
+                f"columns={values['column_count_before']}->{values['column_count_after']}"
+            )
+            if values["columns_added"]:
+                detail += f" added={list(values['columns_added'])}"
+            if values["columns_removed"]:
+                detail += f" removed={list(values['columns_removed'])}"
+            if values["type_changes"]:
+                detail += f" type_changes={values['type_changes']}"
+            self._emit_operation(operation, "COMPARE", detail)
+            for column, column_values in values["target_columns"].items():
+                if column_values["state"] != "retained":
+                    column_detail = f"state={column_values['state']}"
+                else:
+                    changed = column_values["content_changed"]
+                    changed_text = "unknown" if changed is None else str(changed).lower()
+                    column_detail = (
+                        f"type={column_values['type_before']}->{column_values['type_after']} "
+                        f"nulls={column_values['null_count_before']}"
+                        f"->{column_values['null_count_after']} "
+                        f"approx_unique={column_values['approx_unique_before']}"
+                        f"->{column_values['approx_unique_after']} "
+                        f"content_changed={changed_text}"
+                    )
+                self._emit_operation(
+                    operation,
+                    "COMPARE",
+                    f"table={table} column={column} {column_detail}",
+                )
+
+    def _emit_operation(self, operation: str, phase: str, detail: str) -> None:
+        if not self._log_steps or not self._console_logging_enabled:
+            return
+        try:
+            print(f"[{operation}] {phase} {detail}", flush=True)
+        # Console observability is best-effort and must not change DB behavior.
+        except Exception:  # noqa: BLE001
+            self._console_logging_enabled = False
+
+    @staticmethod
+    def _scope_names(
+        value: Any,
+        *,
+        allow_all: bool = True,
+    ) -> str | tuple[str, ...]:
+        if value == "all" and allow_all:
+            return "all"
+        if value is None:
+            return ()
+        if isinstance(value, str):
+            return (value,)
+        return DuckDBTransformer._deduplicate_names(*(str(item) for item in value))
+
+    @staticmethod
+    def _deduplicate_names(*names: str) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(name for name in names if name and name != "None"))
+
+    @staticmethod
+    def _merge_scope_names(
+        first: str | tuple[str, ...],
+        second: tuple[str, ...],
+    ) -> str | tuple[str, ...]:
+        if first == "all":
+            return "all"
+        return DuckDBTransformer._deduplicate_names(*first, *second)
+
+    @staticmethod
+    def _format_scope(scope: Mapping[str, Any]) -> str:
+        tables = scope.get("tables", "all")
+        table_text = "all" if tables == "all" else ",".join(tables) or "none"
+        columns = tuple(scope.get("columns") or ())
+        column_text = ",".join(columns) or "table-level"
+        detail = f"tables={table_text} columns={column_text}"
+        if scope.get("destination"):
+            detail += f" destination={scope['destination']}"
+        return detail
 
     def _connect(self, *, read_only: bool = False) -> duckdb.DuckDBPyConnection:
         connection = duckdb.connect(str(self.db_path), read_only=read_only)

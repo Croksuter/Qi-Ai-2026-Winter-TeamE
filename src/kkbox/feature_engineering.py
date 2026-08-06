@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Literal, Self
+from typing import Any, Literal, Self
 from uuid import uuid4
 
 import duckdb
 
 from kkbox._legacy import feature_steps
-from kkbox.transforms import DuckDBTransformer, DuckDBTransformError
+from kkbox.transforms import DuckDBTransformer, DuckDBTransformError, _observed
 
 FeatureValidationError = feature_steps.FeatureValidationError
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -41,8 +41,20 @@ class FeatureEngineer(DuckDBTransformer):
     error_type = FeatureEngineeringError
     protected_columns = frozenset({"user_id"})
 
-    def __init__(self, db_path: str | Path) -> None:
-        super().__init__(db_path)
+    def __init__(
+        self,
+        db_path: str | Path,
+        *,
+        log_steps: bool = True,
+        profile_columns: bool = True,
+        progress_interval: float = 5.0,
+    ) -> None:
+        super().__init__(
+            db_path,
+            log_steps=log_steps,
+            profile_columns=profile_columns,
+            progress_interval=progress_interval,
+        )
 
     def build_user_context(self) -> Self:
         """Build the last-transaction and membership-history tables."""
@@ -54,6 +66,7 @@ class FeatureEngineer(DuckDBTransformer):
 
         return self.filter_logs().log_features()
 
+    @_observed
     def last_transaction(self) -> Self:
         """Build only the per-user last-transaction table."""
 
@@ -63,6 +76,7 @@ class FeatureEngineer(DuckDBTransformer):
             ("members_merge", "transactions_seq"),
         )
 
+    @_observed
     def membership_history(self) -> Self:
         """Build only the per-user membership-history table."""
 
@@ -72,6 +86,7 @@ class FeatureEngineer(DuckDBTransformer):
             ("members_merge", "transactions_seq"),
         )
 
+    @_observed
     def filter_logs(self) -> Self:
         """Restrict raw user logs to each user's observation window."""
 
@@ -81,6 +96,7 @@ class FeatureEngineer(DuckDBTransformer):
             ("user_logs_merge", "user_last_txn"),
         )
 
+    @_observed
     def log_features(self) -> Self:
         """Aggregate only the user-log feature table."""
 
@@ -95,6 +111,7 @@ class FeatureEngineer(DuckDBTransformer):
 
         return self.transaction_features()
 
+    @_observed
     def transaction_features(self) -> Self:
         """Build only the transaction feature table."""
 
@@ -109,6 +126,7 @@ class FeatureEngineer(DuckDBTransformer):
 
         return self.member_features()
 
+    @_observed
     def member_features(self) -> Self:
         """Build only the member feature table."""
 
@@ -118,6 +136,7 @@ class FeatureEngineer(DuckDBTransformer):
             ("members_merge", "transactions_seq"),
         )
 
+    @_observed
     def assemble(self) -> Self:
         """Join component features into the canonical ``ml_features`` table."""
 
@@ -132,6 +151,7 @@ class FeatureEngineer(DuckDBTransformer):
             ),
         )
 
+    @_observed
     def filter(
         self,
         predicate: str | Callable[..., bool | None],
@@ -189,6 +209,7 @@ class FeatureEngineer(DuckDBTransformer):
         self._completed_steps.append(f"filter:{table}")
         return self
 
+    @_observed
     def map(
         self,
         feature: str | None = None,
@@ -279,6 +300,7 @@ class FeatureEngineer(DuckDBTransformer):
         self._completed_steps.append(f"map:{table}.{feature}")
         return self
 
+    @_observed
     def validate(self) -> Self:
         """Validate schema, null, range, and finite-value contracts."""
 
@@ -287,6 +309,7 @@ class FeatureEngineer(DuckDBTransformer):
         self._completed_steps.append("validate")
         return self
 
+    @_observed
     def export(
         self,
         output_path: str | Path | None = None,
@@ -338,6 +361,92 @@ class FeatureEngineer(DuckDBTransformer):
             .assemble()
             .validate()
         )
+
+    def _operation_scope(
+        self,
+        operation: str,
+        arguments: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        stages: dict[str, tuple[str, tuple[str, ...]]] = {
+            "last_transaction": (
+                "user_last_txn",
+                ("members_merge", "transactions_seq"),
+            ),
+            "membership_history": (
+                "user_membership_history",
+                ("members_merge", "transactions_seq"),
+            ),
+            "filter_logs": (
+                "user_logs_filtered",
+                ("user_logs_merge", "user_last_txn"),
+            ),
+            "log_features": (
+                "user_logs_features",
+                ("user_last_txn", "user_logs_filtered"),
+            ),
+            "transaction_features": (
+                "transactions_features",
+                ("user_last_txn", "user_membership_history", "transactions_seq"),
+            ),
+            "member_features": (
+                "members_features",
+                ("members_merge", "transactions_seq"),
+            ),
+            "assemble": (
+                "ml_features",
+                (
+                    "members_merge",
+                    "user_logs_features",
+                    "transactions_features",
+                    "members_features",
+                ),
+            ),
+        }
+        if operation in stages:
+            output, required = stages[operation]
+            return {
+                "tables": self._deduplicate_names(*required, output),
+                "columns": (),
+                "destination": output,
+            }
+        if operation == "filter":
+            return {
+                "tables": (str(arguments.get("table", "ml_features")),),
+                "columns": self._scope_names(
+                    arguments.get("inputs"),
+                    allow_all=False,
+                ),
+                "destination": None,
+            }
+        if operation == "map":
+            batch = any(arguments.get(name) is not None for name in ("tables", "cols", "func"))
+            if batch:
+                tables = self._scope_names(arguments.get("tables") or "all")
+                outputs = self._scope_names(arguments.get("cols"), allow_all=False)
+                inputs = self._scope_names(
+                    arguments.get("inputs") or outputs,
+                    allow_all=False,
+                )
+                columns = self._deduplicate_names(*inputs, *outputs)
+            else:
+                tables = (str(arguments.get("table", "ml_features")),)
+                inputs = self._scope_names(arguments.get("inputs"), allow_all=False)
+                feature = arguments.get("feature")
+                columns = self._deduplicate_names(
+                    *inputs,
+                    "" if feature is None else str(feature),
+                )
+            return {"tables": tables, "columns": columns, "destination": None}
+        if operation == "validate":
+            return {"tables": ("ml_features",), "columns": (), "destination": None}
+        if operation == "export":
+            database_output = arguments.get("db_path")
+            return {
+                "tables": "all" if database_output is not None else (str(arguments["table"]),),
+                "columns": (),
+                "destination": str(database_output or arguments.get("output_path")),
+            }
+        return super()._operation_scope(operation, arguments)
 
     def _run_step(
         self,
