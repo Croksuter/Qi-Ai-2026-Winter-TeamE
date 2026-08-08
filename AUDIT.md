@@ -1137,3 +1137,36 @@ blockers record the commit and verification that resolved them.
 - Verification: `tests/test_database_transforms.py:113` forces a disk-full export failure and proves
   the old destination remains readable while the failed partial is removed. Temp-copy cleanup keeps
   its separate regression coverage.
+
+## KKBOX-AUD-074 — A selected first summary could poison the global chain baseline
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the first consolidated-summary revision stored only the tables selected by
+  `table_summary()` as `_chain_summary_baseline` at `src/kkbox/transforms.py:285`.
+- Risk: if tables `a` and `b` already existed and the first checkpoint selected only `a`, a later
+  full `summary()` reported `b` as newly created. The visual comparison and `operation_history`
+  therefore disagreed with the actual chain provenance.
+- Reproduction: call `table_summary(("a",))` before the first `summary()` on a database that already
+  contains both tables.
+- Resolution: the first summary checkpoint now profiles every relation into the immutable chain
+  baseline while keeping the current selected summary, rendering, and history scope narrow.
+- Verification: `tests/test_database_transforms.py:461` proves the previously unselected
+  `second_table` remains `retained`; the dedicated migration reviewer reproduced the original bug
+  and approved the corrected boundary on re-review.
+
+## KKBOX-AUD-075 — Logged numeric ranges used lexical string ordering
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the former profile query applied `min()` and `max()` after casting each value to
+  `VARCHAR`. Numeric values such as `2` and `10` were therefore compared lexically.
+- Risk: feature-quality logs could present a false minimum or maximum and mislead outlier checks,
+  range validation, and downstream feature-engineering decisions without changing the data itself.
+- Reproduction: summarize an integer column containing `2` and `10`; the former query treated
+  `10` as lexically lower than `2`.
+- Resolution: `src/kkbox/transforms.py:1312` computes min/max in the source type and casts only the
+  aggregate result for generic display. Summary profiles also report exact NULL count/percentage,
+  approximate unique count, and dtype in the same row.
+- Verification: `tests/test_database_transforms.py:409` asserts baseline range `2 → 10`, current
+  range `20 → 100`, NULL percentages, and content change across summary checkpoints.

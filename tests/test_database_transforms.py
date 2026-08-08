@@ -307,7 +307,7 @@ def test_datetime_summary_and_database_export_are_chainable(tmp_path, capsys) ->
     )
 
     output = capsys.readouterr().out
-    assert "STEP 03 · table_summary · SUMMARY" in output
+    assert "STEP 03 · table_summary · SUMMARY · CHAIN BASELINE" in output
     assert "events" in output
     assert engineer.last_summary["events"]["row_count"] == 2
     assert _rows(
@@ -395,7 +395,7 @@ def test_chain_logs_increment_top_level_step_numbers(tmp_path, capsys) -> None:
     assert "STEP 01 START · sql" in output
     assert "STEP 01 END · sql │ DONE │ elapsed" in output
     assert "STEP 02 START · table_summary" in output
-    assert "STEP 02 · table_summary · SUMMARY" in output
+    assert "STEP 02 · table_summary · SUMMARY · CHAIN BASELINE" in output
     assert "STEP 02 END · table_summary │ DONE │ elapsed" in output
     assert [record["step_number"] for record in engineer.operation_history] == [1, 2]
 
@@ -404,6 +404,75 @@ def test_default_progress_interval_is_one_second(tmp_path) -> None:
     engineer = FeatureEngineer(tmp_path / "missing.duckdb")
 
     assert engineer._progress_interval == 1.0
+
+
+def test_summary_compares_chain_baseline_to_current_column_quality(
+    tmp_path,
+    capsys,
+) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(
+        db_path,
+        "CREATE TABLE features AS SELECT * FROM "
+        "(VALUES (1, 10), (2, NULL), (3, 2)) rows(user_id, score)",
+    )
+    engineer = FeatureEngineer(db_path)
+
+    engineer.summary()
+
+    baseline_output = capsys.readouterr().out
+    assert "STEP 01 · summary · SUMMARY · CHAIN BASELINE" in baseline_output
+    assert "BEFORE ↔ AFTER" not in baseline_output
+    assert "INTEGER" in baseline_output
+    assert "Null %" in baseline_output
+    assert "33.33%" in baseline_output
+    assert "2 → 10" in baseline_output
+    assert engineer.operation_history[-1]["baseline_established"] is True
+
+    engineer.sql("UPDATE features SET score = score * 10")
+    capsys.readouterr()
+    engineer.summary()
+
+    current_output = capsys.readouterr().out
+    assert "SUMMARY · CHAIN BASELINE ↔ CURRENT · TABLES" in current_output
+    assert "SUMMARY · CHAIN BASELINE ↔ CURRENT · COLUMNS" in current_output
+    assert "CHAIN BASELINE" in current_output
+    assert "CURRENT" in current_output
+    assert "20" in current_output
+    assert "100" in current_output
+
+    record = engineer.operation_history[-1]
+    score = record["comparison"]["tables"]["features"]["target_columns"]["score"]
+    assert record["comparison_basis"] == "chain_summary_baseline"
+    assert record["baseline_established"] is False
+    assert score["min_before"] == "2"
+    assert score["max_before"] == "10"
+    assert score["min_after"] == "20"
+    assert score["max_after"] == "100"
+    assert score["null_percentage_before"] == pytest.approx(100 / 3)
+    assert score["null_percentage_after"] == pytest.approx(100 / 3)
+    assert score["content_changed"] is True
+
+    detached = engineer.last_summary
+    detached["features"]["target_columns"]["score"]["min"] = "corrupted"
+    assert engineer.last_summary["features"]["target_columns"]["score"]["min"] == "20"
+
+
+def test_selected_table_summary_establishes_complete_chain_baseline(tmp_path) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(
+        db_path,
+        "CREATE TABLE first_table AS SELECT 1::BIGINT AS value; "
+        "CREATE TABLE second_table AS SELECT 2::BIGINT AS value",
+    )
+    engineer = FeatureEngineer(db_path)
+
+    engineer.table_summary(("first_table",), emit=False)
+    engineer.summary(emit=False)
+
+    comparison = engineer.operation_history[-1]["comparison"]["tables"]
+    assert comparison["first_table"]["state"] == "retained"
+    assert comparison["second_table"]["state"] == "retained"
 
 
 def test_method_log_profiles_target_column_and_compares_result(
@@ -430,17 +499,20 @@ def test_method_log_profiles_target_column_and_compares_result(
     assert "Database" in output
     assert "members" in output
     assert "gender" in output
-    assert "STEP 01 · map · BEFORE" in output
-    assert "STEP 01 · map · BEFORE TARGET COLUMNS" in output
-    assert "Approx unique" in output
+    assert "STEP 01 · map · BEFORE ↔ AFTER · TABLES" in output
+    assert "STEP 01 · map · BEFORE ↔ AFTER · COLUMNS" in output
+    assert "BEFORE" in output
+    assert "AFTER" in output
+    assert "Approx" in output
+    assert "unique" in output
     assert "VARCHAR" in output
-    assert "STEP 01 · map · AFTER" in output
     assert "BIGINT" in output
-    assert "STEP 01 · map · TABLE COMPARISON" in output
-    assert "Rows before" in output
+    assert "Nulls: 1" in output
+    assert "50.00%" in output
+    assert "Range: male" in output
     assert "+0" in output
-    assert "STEP 01 · map · COLUMN COMPARISON" in output
-    assert "Changed" in output
+    assert "Content" in output
+    assert "changed" in output
     assert "true" in output
     assert "STEP 01 END · map │ DONE │ elapsed" in output
 
@@ -459,6 +531,8 @@ def test_method_log_profiles_target_column_and_compares_result(
         "before": "VARCHAR",
         "after": "BIGINT",
     }
+    assert comparison["target_columns"]["gender"]["null_percentage_before"] == 50.0
+    assert comparison["target_columns"]["gender"]["null_percentage_after"] == 0.0
     assert comparison["target_columns"]["gender"]["content_changed"] is True
 
 
@@ -495,9 +569,8 @@ def test_failed_method_log_records_unchanged_result(tmp_path, capsys) -> None:
 
     output = capsys.readouterr().out
     assert "STEP 01 START · sql" in output
-    assert "STEP 01 · sql · AFTER" in output
+    assert "STEP 01 · sql · BEFORE ↔ AFTER · TABLES" in output
     assert "features" in output
-    assert "STEP 01 · sql · TABLE COMPARISON" in output
     assert "+0" in output
     assert "STEP 01 · sql · ERROR" in output
     assert "FeatureEngineeringError" in output

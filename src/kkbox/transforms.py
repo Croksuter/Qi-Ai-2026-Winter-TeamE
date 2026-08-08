@@ -101,6 +101,9 @@ class DuckDBTransformer:
         self._completed_steps: list[str] = []
         self._preserve_order = True
         self._last_summary: dict[str, dict[str, Any]] = {}
+        self._chain_summary_baseline: dict[str, dict[str, Any]] | None = None
+        self._chain_summary_baseline_database: str | None = None
+        self._chain_summary_baseline_step: int | None = None
         self._log_steps = log_steps
         self._profile_columns = profile_columns
         self._progress_interval = float(progress_interval)
@@ -137,7 +140,7 @@ class DuckDBTransformer:
     def last_summary(self) -> dict[str, dict[str, Any]]:
         """Return the most recent summary snapshot."""
 
-        return {name: dict(values) for name, values in self._last_summary.items()}
+        return deepcopy(self._last_summary)
 
     @property
     def operation_history(self) -> tuple[dict[str, Any], ...]:
@@ -291,22 +294,36 @@ class DuckDBTransformer:
         self._require_database()
         connection = self._connect(read_only=True)
         try:
-            selected, _ = self._resolve_tables(connection, tables)
-            summary: dict[str, dict[str, Any]] = {}
-            for table in selected:
-                table_sql = self._quote_identifier(table)
-                schema = self._table_schema(connection, table)
-                row_count = connection.execute(f"SELECT count(*) FROM {table_sql}").fetchone()[0]
-                summary[table] = {
-                    "row_count": row_count,
-                    "column_count": len(schema),
-                    "schema": tuple(schema.items()),
-                }
+            selected, selected_all = self._resolve_tables(connection, tables)
+            if self._chain_summary_baseline is None:
+                baseline: dict[str, dict[str, Any]] = {}
+                for table in self._relation_names(connection):
+                    schema = self._table_schema(connection, table)
+                    baseline[table] = self._capture_table_snapshot(
+                        connection,
+                        table,
+                        tuple(schema),
+                    )
+                self._chain_summary_baseline = baseline
+                self._chain_summary_baseline_database = str(self.db_path)
+                self._chain_summary_baseline_step = self._active_step_number
+                summary = (
+                    deepcopy(baseline)
+                    if selected_all
+                    else {table: deepcopy(baseline[table]) for table in selected}
+                )
+            else:
+                summary = {}
+                for table in selected:
+                    schema = self._table_schema(connection, table)
+                    summary[table] = self._capture_table_snapshot(
+                        connection,
+                        table,
+                        tuple(schema),
+                    )
         finally:
             connection.close()
         self._last_summary = summary
-        if emit:
-            self._emit_summary(step_name, summary)
         self._completed_steps.append(step_name)
         return self
 
@@ -1065,6 +1082,8 @@ class DuckDBTransformer:
         invoke: Callable[[], Any],
     ) -> Any:
         scope = self._operation_scope(operation, arguments)
+        is_summary = operation in {"summary", "table_summary"}
+        establishes_summary_baseline = is_summary and self._chain_summary_baseline is None
         self._step_number += 1
         step_number = self._step_number
         self._active_step_number = step_number
@@ -1073,8 +1092,10 @@ class DuckDBTransformer:
         self._emit_scope(operation, scope)
         self._start_operation_progress(operation, "profiling input", step_number)
         try:
-            before = self._capture_operation_snapshot(scope)
-            self._emit_snapshot(operation, "BEFORE", before)
+            if is_summary and self._chain_summary_baseline is not None:
+                before = self._summary_baseline_snapshot(scope)
+            else:
+                before = self._capture_operation_snapshot(scope)
             self._update_operation_progress("transform running")
             self._observation_depth += 1
             try:
@@ -1095,11 +1116,18 @@ class DuckDBTransformer:
                         "before": before,
                         "after": after,
                         "comparison": comparison,
+                        "comparison_basis": (
+                            "chain_summary_baseline" if is_summary else "operation_input"
+                        ),
                         "error": f"{type(error).__name__}: {error}",
                     }
                     self._operation_history.append(record)
-                    self._emit_snapshot(operation, "AFTER", after)
-                    self._emit_comparison(operation, comparison)
+                    self._emit_comparison(
+                        operation,
+                        before,
+                        after,
+                        comparison,
+                    )
                     self._emit_error(operation, error)
                     self._finish_operation_progress("ERROR")
                     raise
@@ -1107,7 +1135,11 @@ class DuckDBTransformer:
                 self._observation_depth -= 1
 
             self._update_operation_progress("profiling final result")
-            after = self._capture_operation_snapshot(scope)
+            if is_summary:
+                before = self._summary_baseline_snapshot(scope)
+                after = self._summary_current_snapshot()
+            else:
+                after = self._capture_operation_snapshot(scope)
             comparison = self._compare_operation_snapshots(before, after)
             elapsed = perf_counter() - started
             record = {
@@ -1120,10 +1152,38 @@ class DuckDBTransformer:
                 "before": before,
                 "after": after,
                 "comparison": comparison,
+                "comparison_basis": (
+                    "chain_summary_baseline" if is_summary else "operation_input"
+                ),
             }
+            if is_summary:
+                record["baseline_established"] = establishes_summary_baseline
             self._operation_history.append(record)
-            self._emit_snapshot(operation, "AFTER", after)
-            self._emit_comparison(operation, comparison)
+            if is_summary:
+                if arguments.get("emit", True):
+                    if establishes_summary_baseline:
+                        self._emit_summary(
+                            operation,
+                            after,
+                            phase="SUMMARY · CHAIN BASELINE",
+                        )
+                    else:
+                        self._emit_comparison(
+                            operation,
+                            before,
+                            after,
+                            comparison,
+                            phase="SUMMARY · CHAIN BASELINE ↔ CURRENT",
+                            before_label=self._summary_baseline_label(),
+                            after_label="CURRENT",
+                        )
+            else:
+                self._emit_comparison(
+                    operation,
+                    before,
+                    after,
+                    comparison,
+                )
             self._finish_operation_progress("DONE")
             return result
         finally:
@@ -1249,8 +1309,8 @@ class DuckDBTransformer:
                     (
                         f"count(*) FILTER (WHERE {column_sql} IS NULL)",
                         f"approx_count_distinct({column_sql})",
-                        f"min(CAST({column_sql} AS VARCHAR))",
-                        f"max(CAST({column_sql} AS VARCHAR))",
+                        f"CAST(min({column_sql}) AS VARCHAR)",
+                        f"CAST(max({column_sql}) AS VARCHAR)",
                         f"bit_xor(hash({column_sql}))",
                         f"sum(hash({column_sql})::HUGEINT)",
                     )
@@ -1286,6 +1346,9 @@ class DuckDBTransformer:
                 profile.update(
                     {
                         "null_count": null_count,
+                        "null_percentage": (
+                            (null_count * 100.0 / row_count) if row_count else 0.0
+                        ),
                         "approx_unique": approx_unique,
                         "min": minimum,
                         "max": maximum,
@@ -1300,6 +1363,31 @@ class DuckDBTransformer:
             "schema": tuple(schema.items()),
             "target_columns": profiles,
         }
+
+    def _summary_baseline_snapshot(self, scope: Mapping[str, Any]) -> dict[str, Any]:
+        baseline = self._chain_summary_baseline or {}
+        requested = scope.get("tables", "all")
+        if requested == "all":
+            tables = baseline
+        else:
+            tables = {table: baseline[table] for table in requested if table in baseline}
+        return {
+            "database": self._chain_summary_baseline_database or str(self.db_path),
+            "database_exists": True,
+            "tables": deepcopy(tables),
+        }
+
+    def _summary_current_snapshot(self) -> dict[str, Any]:
+        return {
+            "database": str(self.db_path),
+            "database_exists": self.db_path.is_file(),
+            "tables": deepcopy(self._last_summary),
+        }
+
+    def _summary_baseline_label(self) -> str:
+        if self._chain_summary_baseline_step is None:
+            return "CHAIN BASELINE"
+        return f"CHAIN BASELINE (STEP {self._chain_summary_baseline_step:02d})"
 
     @staticmethod
     def _compare_operation_snapshots(
@@ -1353,6 +1441,8 @@ class DuckDBTransformer:
                     "type_after": new_profile.get("type"),
                     "null_count_before": old_profile.get("null_count"),
                     "null_count_after": new_profile.get("null_count"),
+                    "null_percentage_before": old_profile.get("null_percentage"),
+                    "null_percentage_after": new_profile.get("null_percentage"),
                     "approx_unique_before": old_profile.get("approx_unique"),
                     "approx_unique_after": new_profile.get("approx_unique"),
                     "min_before": old_profile.get("min"),
@@ -1385,193 +1475,108 @@ class DuckDBTransformer:
             }
         return comparison
 
-    def _emit_snapshot(
+    def _emit_comparison(
         self,
         operation: str,
-        phase: str,
-        snapshot: Mapping[str, Any],
+        before: Mapping[str, Any],
+        after: Mapping[str, Any],
+        comparison: Mapping[str, Any],
+        *,
+        phase: str = "BEFORE ↔ AFTER",
+        before_label: str = "BEFORE",
+        after_label: str = "AFTER",
     ) -> None:
-        report = Table(
-            title=Text(
-                self._step_title(operation, f"{phase} TABLES"),
-                style="bold cyan",
-            ),
+        title = self._step_title(operation, f"{phase} · TABLES")
+        table_report = Table(
+            title=Text(title, style="bold cyan"),
             box=box.ROUNDED,
             header_style="bold",
-            show_lines=False,
+            min_width=min(self._console.width, cell_len(title) + 4),
         )
-        report.add_column("Table", overflow="fold")
-        report.add_column("State")
-        report.add_column("Rows", justify="right")
-        report.add_column("Cols", justify="right")
-        target_rows: list[tuple[str, ...]] = []
-        if snapshot.get("error"):
-            report.add_row(
-                str(snapshot.get("database", "database")),
-                f"snapshot error: {snapshot['error']}",
-                "",
-                "",
+        table_report.add_column("Table", overflow="fold")
+        table_report.add_column("State")
+        table_report.add_column(before_label, overflow="fold")
+        table_report.add_column(after_label, overflow="fold")
+        table_report.add_column("Δ rows", justify="right")
+        table_report.add_column("Schema changes", overflow="fold")
+
+        before_tables = before.get("tables", {})
+        after_tables = after.get("tables", {})
+        column_rows: list[tuple[str, str, str, str, str, str]] = []
+        if not comparison.get("tables"):
+            table_report.add_row(
+                "database",
+                "snapshot unavailable",
+                self._format_snapshot_status(before),
+                self._format_snapshot_status(after),
+                "—",
+                "—",
             )
-            self._emit_renderable(report)
-            return
-        if not snapshot.get("database_exists"):
-            report.add_row(
-                str(snapshot["database"]),
-                "database missing",
-                "",
-                "",
-            )
-            self._emit_renderable(report)
-            return
-        for table_name, values in snapshot.get("tables", {}).items():
-            if not values.get("exists"):
-                table_row = (
-                    table_name,
-                    "missing",
-                    "",
-                    "",
+        for table, values in comparison.get("tables", {}).items():
+            old_table = before_tables.get(table, {"exists": False})
+            new_table = after_tables.get(table, {"exists": False})
+            if values["state"] != "retained":
+                table_report.add_row(
+                    table,
+                    str(values["state"]),
+                    self._format_table_profile(old_table),
+                    self._format_table_profile(new_table),
+                    "—",
+                    "—",
                 )
-                report.add_row(*table_row)
-                continue
-            report.add_row(
-                table_name,
-                "ready",
-                self._format_log_value(values["row_count"]),
-                self._format_log_value(values["column_count"]),
-            )
-            for column, profile in values.get("target_columns", {}).items():
-                if not profile.get("exists"):
-                    target_rows.append(
-                        (
-                            table_name,
-                            column,
-                            "target missing",
-                            "",
-                            "",
-                            "",
-                            "",
+            else:
+                table_report.add_row(
+                    table,
+                    "retained",
+                    self._format_table_profile(old_table),
+                    self._format_table_profile(new_table),
+                    self._format_log_delta(values["row_count_delta"]),
+                    self._format_schema_changes(values),
+                )
+
+            old_profiles = old_table.get("target_columns", {})
+            new_profiles = new_table.get("target_columns", {})
+            for column in dict.fromkeys((*old_profiles, *new_profiles)):
+                column_values = values.get("target_columns", {}).get(
+                    column,
+                    {
+                        "state": (
+                            values["state"] if values["state"] != "retained" else "unknown"
                         )
-                    )
-                    continue
-                target_rows.append(
+                    },
+                )
+                if column_values["state"] != "retained":
+                    changed_text = "—"
+                else:
+                    changed = column_values["content_changed"]
+                    changed_text = "unknown" if changed is None else str(changed).lower()
+                column_rows.append(
                     (
-                        table_name,
+                        table,
                         column,
-                        "target",
-                        str(profile["type"]),
-                        self._format_log_value(profile.get("null_count")),
-                        self._format_log_value(profile.get("approx_unique")),
-                        self._format_log_pair(profile.get("min"), profile.get("max")),
+                        str(column_values["state"]),
+                        self._format_column_profile(old_profiles.get(column)),
+                        self._format_column_profile(new_profiles.get(column)),
+                        changed_text,
                     )
                 )
-        self._emit_renderable(report)
-        if not target_rows:
+        self._emit_renderable(table_report)
+        if not column_rows:
             return
-        target_report = Table(
-            title=Text(
-                self._step_title(operation, f"{phase} TARGET COLUMNS"),
-                style="bold cyan",
-            ),
+        column_title = self._step_title(operation, f"{phase} · COLUMNS")
+        column_report = Table(
+            title=Text(column_title, style="bold cyan"),
             box=box.ROUNDED,
             header_style="bold",
+            min_width=min(self._console.width, cell_len(column_title) + 4),
         )
         for heading in (
             "Table",
             "Column",
             "State",
-            "Type",
-            "Nulls",
-            "Approx unique",
-            "Range",
-        ):
-            target_report.add_column(heading, overflow="fold")
-        for row in target_rows:
-            target_report.add_row(*row)
-        self._emit_renderable(target_report)
-
-    def _emit_comparison(
-        self,
-        operation: str,
-        comparison: Mapping[str, Any],
-    ) -> None:
-        table_report = Table(
-            title=Text(
-                self._step_title(operation, "TABLE COMPARISON"),
-                style="bold cyan",
-            ),
-            box=box.ROUNDED,
-            header_style="bold",
-        )
-        table_report.add_column("Table", overflow="fold")
-        table_report.add_column("State")
-        table_report.add_column("Rows before → after", justify="right")
-        table_report.add_column("Δ rows", justify="right")
-        table_report.add_column("Cols before → after", justify="right")
-        table_report.add_column("Schema changes", overflow="fold")
-
-        column_rows: list[tuple[str, ...]] = []
-        for table, values in comparison.get("tables", {}).items():
-            if values["state"] != "retained":
-                table_report.add_row(table, str(values["state"]), "", "", "", "")
-                continue
-            schema_changes = self._format_schema_changes(values)
-            table_report.add_row(
-                table,
-                "retained",
-                self._format_log_pair(
-                    values["row_count_before"],
-                    values["row_count_after"],
-                ),
-                self._format_log_delta(values["row_count_delta"]),
-                self._format_log_pair(
-                    values["column_count_before"],
-                    values["column_count_after"],
-                ),
-                schema_changes,
-            )
-            for column, column_values in values["target_columns"].items():
-                if column_values["state"] != "retained":
-                    column_rows.append((table, column, str(column_values["state"]), "", "", ""))
-                else:
-                    changed = column_values["content_changed"]
-                    changed_text = "unknown" if changed is None else str(changed).lower()
-                    column_rows.append(
-                        (
-                            table,
-                            column,
-                            self._format_log_pair(
-                                column_values["type_before"],
-                                column_values["type_after"],
-                            ),
-                            self._format_log_pair(
-                                column_values["null_count_before"],
-                                column_values["null_count_after"],
-                            ),
-                            self._format_log_pair(
-                                column_values["approx_unique_before"],
-                                column_values["approx_unique_after"],
-                            ),
-                            changed_text,
-                        )
-                    )
-        self._emit_renderable(table_report)
-        if not column_rows:
-            return
-        column_report = Table(
-            title=Text(
-                self._step_title(operation, "COLUMN COMPARISON"),
-                style="bold cyan",
-            ),
-            box=box.ROUNDED,
-            header_style="bold",
-        )
-        for heading in (
-            "Table",
-            "Column",
-            "Type / state",
-            "Nulls before → after",
-            "Unique before → after",
-            "Changed",
+            before_label,
+            after_label,
+            "Content changed",
         ):
             column_report.add_column(heading, overflow="fold")
         for row in column_rows:
@@ -1597,9 +1602,11 @@ class DuckDBTransformer:
     def _emit_summary(
         self,
         operation: str,
-        summary: Mapping[str, Mapping[str, Any]],
+        snapshot: Mapping[str, Any],
+        *,
+        phase: str,
     ) -> None:
-        title = self._step_title(operation, "SUMMARY")
+        title = self._step_title(operation, phase)
         report = Table(
             title=Text(title, style="bold cyan"),
             box=box.ROUNDED,
@@ -1607,14 +1614,38 @@ class DuckDBTransformer:
             min_width=min(self._console.width, cell_len(title) + 4),
         )
         report.add_column("Table", overflow="fold")
+        report.add_column("Column", overflow="fold")
+        report.add_column("Type", overflow="fold")
         report.add_column("Rows", justify="right")
-        report.add_column("Columns", justify="right")
-        for table, values in summary.items():
-            report.add_row(
-                table,
-                self._format_log_value(values["row_count"]),
-                self._format_log_value(values["column_count"]),
-            )
+        report.add_column("Nulls", justify="right")
+        report.add_column("Null %", justify="right")
+        report.add_column("Approx unique", justify="right")
+        report.add_column("Range", overflow="fold")
+        for table, values in snapshot.get("tables", {}).items():
+            profiles = values.get("target_columns", {})
+            if not profiles:
+                report.add_row(
+                    table,
+                    "—",
+                    "—",
+                    self._format_log_value(values.get("row_count")),
+                    "—",
+                    "—",
+                    "—",
+                    "—",
+                )
+                continue
+            for column, profile in profiles.items():
+                report.add_row(
+                    table,
+                    column,
+                    self._format_log_value(profile.get("type")),
+                    self._format_log_value(values.get("row_count")),
+                    self._format_log_value(profile.get("null_count")),
+                    self._format_percentage(profile.get("null_percentage")),
+                    self._format_log_value(profile.get("approx_unique")),
+                    self._format_log_pair(profile.get("min"), profile.get("max")),
+                )
         self._emit_renderable(report)
 
     def _emit_error(self, operation: str, error: Exception) -> None:
@@ -1813,6 +1844,56 @@ class DuckDBTransformer:
     @staticmethod
     def _format_log_delta(value: Any) -> str:
         return "—" if value is None else f"{value:+,}"
+
+    @staticmethod
+    def _format_percentage(value: Any) -> str:
+        if value is None:
+            return "—"
+        return f"{float(value):.2f}%"
+
+    @classmethod
+    def _format_table_profile(cls, values: Mapping[str, Any] | None) -> str:
+        if not values or not values.get("exists"):
+            return "—"
+        return "\n".join(
+            (
+                f"Rows: {cls._format_log_value(values.get('row_count'))}",
+                f"Columns: {cls._format_log_value(values.get('column_count'))}",
+            )
+        )
+
+    @classmethod
+    def _format_column_profile(cls, profile: Mapping[str, Any] | None) -> str:
+        if not profile or not profile.get("exists"):
+            return "—"
+        null_count = cls._format_log_value(profile.get("null_count"))
+        null_percentage = cls._format_percentage(profile.get("null_percentage"))
+        nullity = (
+            "—"
+            if profile.get("null_count") is None
+            else f"{null_count} ({null_percentage})"
+        )
+        value_range = (
+            "—"
+            if profile.get("min") is None and profile.get("max") is None
+            else cls._format_log_pair(profile.get("min"), profile.get("max"))
+        )
+        return "\n".join(
+            (
+                f"Type: {cls._format_log_value(profile.get('type'))}",
+                f"Nulls: {nullity}",
+                f"Approx unique: {cls._format_log_value(profile.get('approx_unique'))}",
+                f"Range: {value_range}",
+            )
+        )
+
+    @classmethod
+    def _format_snapshot_status(cls, snapshot: Mapping[str, Any]) -> str:
+        if snapshot.get("error"):
+            return f"Error: {snapshot['error']}"
+        if not snapshot.get("database_exists"):
+            return f"Missing: {snapshot.get('database', 'database')}"
+        return "—"
 
     @staticmethod
     def _first_line(value: Any) -> str:

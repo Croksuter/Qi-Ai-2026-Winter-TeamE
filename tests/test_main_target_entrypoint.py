@@ -114,12 +114,15 @@ finally:
 
     assert result.returncode == 0, result.stderr
     assert "STEP 01 START · set" in result.stdout
-    assert "STEP 02 · summary · SUMMARY" in result.stdout
+    assert "STEP 02 · summary · SUMMARY · CHAIN BASELINE" in result.stdout
     for step_number in range(3, 7):
         assert f"STEP {step_number:02d} START · concat_tables" in result.stdout
-        assert f"STEP {step_number:02d} · concat_tables · TABLE COMPARISON" in result.stdout
-    assert "STEP 07 · summary · SUMMARY" in result.stdout
-    assert "STEP 08 · table_summary · SUMMARY" in result.stdout
+        assert (
+            f"STEP {step_number:02d} · concat_tables · BEFORE ↔ AFTER · TABLES"
+            in result.stdout
+        )
+    assert "STEP 07 · summary · SUMMARY · CHAIN BASELINE ↔ CURRENT" in result.stdout
+    assert "STEP 08 · table_summary · SUMMARY · CHAIN BASELINE ↔ CURRENT" in result.stdout
     assert "STEP 08 END · table_summary │ DONE │ elapsed" in result.stdout
     assert hashlib.sha256(raw_db.read_bytes()).hexdigest() == raw_hash
     report = json.loads(
