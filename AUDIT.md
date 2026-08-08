@@ -1065,3 +1065,75 @@ blockers record the commit and verification that resolved them.
 - Verification: the focused pipeline regression test and the full migration-scoped suite pass.
   The dedicated migration reviewer rechecked both resolved findings and approved the batch with no
   remaining Blocker, High, or Medium finding.
+
+## KKBOX-AUD-070 — Temporary DuckDB copies and failed partial copies could leak disk space
+
+- Severity: High
+- Status: resolved
+- Evidence: `set(temp_db_path=...)` previously changed the active database path but did not retain
+  ownership metadata, expose a cleanup boundary, or register finalization. `_copy_database()` also
+  removed an old partial only before copying, so an interrupted or disk-full copy could leave a
+  large `<temp>.duckdb.partial` file behind.
+- Risk: KKBox work databases are tens of gigabytes. Repeated exploratory chains or one failed copy
+  could exhaust the drive even though every artifact was intended to be disposable.
+- Reproduction: create a chain with `temp_db_path`, release the last `FeatureEngineer` reference, or
+  force `shutil.copy2()` to fail after writing its destination. Before this fix the temp database or
+  partial remained on disk.
+- Resolution: `src/kkbox/transforms.py:40` tracks owned database artifacts, while `close()`, context
+  exit, and `weakref.finalize` delete `.duckdb`, `.wal`, and `.partial` files. Overwrite removes the
+  stale disposable destination before copying to avoid double-disk occupancy, and copy cleanup now
+  runs in `finally`.
+- Verification: `tests/test_database_transforms.py:57` covers lifetime finalization and context
+  cleanup; `tests/test_database_transforms.py:91` simulates a disk-full partial copy. The target
+  integration test proves `kkbox.tmp.duckdb` and its WAL are absent after process exit.
+
+## KKBOX-AUD-071 — Temp cleanup initially hid main_target semantic regressions from its test
+
+- Severity: Medium
+- Status: resolved
+- Evidence: after making `kkbox.tmp.duckdb` lifetime-owned, the first target integration revision
+  asserted only process success, generic log headings, raw hash stability, and final temp absence.
+  It no longer inspected the merged table contents that the former persistent-output test checked.
+- Risk: uncommenting an example-only stage or changing merge precedence could pass while producing
+  different research tables, because the only database containing the evidence was already deleted.
+- Reproduction: alter an active merge or enable ID mapping in a copied `main_target.py`; the initial
+  cleanup-focused test could still pass when the generic headings remained present.
+- Resolution: `tests/test_main_target_entrypoint.py:69` keeps the test copy alive long enough to
+  write a small semantic report, then verifies table membership, v2 train precedence, raw member
+  values, transaction/log row counts, commented-stage absence, and final temp cleanup.
+- Verification: the dedicated target integration test passes against a real temporary DuckDB.
+
+## KKBOX-AUD-072 — Target-entrypoint documentation still promised a disabled persistent export
+
+- Severity: Low
+- Status: resolved
+- Evidence: the target section stated that `src/main_target.py` exported
+  `data/work/kkbox.merged.duckdb`, although the current export and later transform examples are
+  commented and the owned `kkbox.tmp.duckdb` is deleted when the expression ends.
+- Risk: a researcher could wait for or depend on an artifact that the active script never creates.
+- Reproduction: execute the current target script and compare its artifacts with the former target
+  section in `docs/feature-engineering.md`.
+- Resolution: `docs/feature-engineering.md:235` now lists only the active merge/summary behavior,
+  identifies the commented examples, explains automatic temp cleanup, and requires explicit export
+  for a persistent research artifact.
+- Verification: documentation, source, and the target integration assertions now describe the same
+  lifecycle.
+
+## KKBOX-AUD-073 — Temp-space optimization could delete a valid persistent export on failure
+
+- Severity: High
+- Status: resolved
+- Evidence: the first AUD-070 fix made `_copy_database()` delete an overwrite destination before
+  copying. That helper serves both disposable `set(temp_db_path=...)` copies and persistent
+  `export_database()` outputs.
+- Risk: if `shutil.copy2()` failed from disk exhaustion or I/O error, a previously valid persistent
+  export had already been removed even though its replacement never completed.
+- Reproduction: create a valid exported DuckDB, force `copy2()` to fail after starting a replacement,
+  then call `export(db_path=destination, overwrite=True)`. The dedicated reviewer reproduced the
+  old destination disappearing in the initial cleanup revision.
+- Resolution: `src/kkbox/transforms.py:1835` now accepts an explicit `discard_existing` policy.
+  Only owned temp setup passes it at `src/kkbox/transforms.py:214`; persistent exports retain their
+  prior destination until the partial copy succeeds and `os.replace()` commits it.
+- Verification: `tests/test_database_transforms.py:113` forces a disk-full export failure and proves
+  the old destination remains readable while the failed partial is removed. Temp-copy cleanup keeps
+  its separate regression coverage.

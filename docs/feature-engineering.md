@@ -37,25 +37,33 @@ composition root owns domain order while the fluent class remains reusable.
 
 ## Per-method observability
 
-Every concrete chain step logs its target scope and lifecycle by default:
+Every concrete chain step logs its target scope and lifecycle as compact Rich
+tables by default:
 
 ```text
-[map] START db=data/work/kkbox.duckdb tables=ml_features columns=score,double_score
-[map] BEFORE table=ml_features rows=650,419 columns=34
-[map] BEFORE table=ml_features column=score type=BIGINT nulls=0 approx_unique=...
-[map] PROGRESS transform running
-[map] AFTER table=ml_features column=double_score type=BIGINT nulls=0 approx_unique=...
-[map] COMPARE table=ml_features rows=650,419->650,419 delta=+0 columns=34->35 added=['double_score']
-[map] COMPARE table=ml_features column=double_score state=created
-[map] DONE elapsed=1.234s
+map · START
+╭──────────┬──────────────────────────────╮
+│ Database │ data/work/kkbox.duckdb       │
+│ Tables   │ ml_features                  │
+│ Columns  │ score, double_score          │
+╰──────────┴──────────────────────────────╯
+
+map · TABLE COMPARISON
+╭─────────────┬──────────┬─────────────────────┬────────┬─────────────────────╮
+│ Table       │ State    │ Rows before → after │ Δ rows │ Cols before → after │
+│ ml_features │ retained │ 650,419 → 650,419   │     +0 │ 34 → 35             │
+╰─────────────┴──────────┴─────────────────────┴────────┴─────────────────────╯
+
+map │ transform running │ elapsed 00:05
 ```
 
-Long-running methods emit an elapsed-time heartbeat every five seconds. Each
-target column includes its type, NULL count, approximate distinct count,
-minimum, maximum, and an order-independent content fingerprint. The comparison
-reports row and schema deltas plus whether profiled column content changed.
-Failed methods emit the same final snapshot and comparison before `ERROR`, so a
-rollback can be checked directly.
+The elapsed-time line refreshes in place at `progress_interval` cadence, like
+`tqdm`, instead of appending heartbeat lines. `BEFORE` and `AFTER` use separate
+table-overview and target-column tables. Each target column includes its type,
+NULL count, approximate distinct count, range, and an order-independent content
+fingerprint. Comparison tables report row/schema deltas and profiled-column
+content changes. Failed methods emit the final snapshot, comparison, and a
+compact error table before the progress line ends as `ERROR`.
 
 The same structured values are retained in `engineer.operation_history` for
 programmatic inspection. Each record contains the method name, status, target
@@ -64,8 +72,28 @@ history values are detached copies and cannot mutate the engineer's records.
 
 For a quieter exploratory run, disable console logs and history with
 `FeatureEngineer(..., log_steps=False)`. Keep lifecycle logs but skip the
-column-level aggregate scans with `profile_columns=False`. The heartbeat cadence
-is configurable with `progress_interval=<seconds>`.
+column-level aggregate scans with `profile_columns=False`. Progress refresh
+cadence is configurable with `progress_interval=<seconds>`.
+
+## Temporary database lifetime
+
+`set(temp_db_path=...)` transfers ownership of that database copy to the
+`FeatureEngineer` instance. `close()`, context-manager exit, or object
+finalization removes the owned `.duckdb`, `.duckdb.wal`, and interrupted-copy
+`.partial` files. The source database passed to `FeatureEngineer(db_path=...)`
+is never removed.
+
+Use a context manager when a deterministic cleanup boundary matters:
+
+```python
+with FeatureEngineer(raw_db) as engineer:
+    engineer.set(temp_db_path=work_db, overwrite=True).summary()
+    engineer.export(db_path=persistent_output, overwrite=True)
+```
+
+Anything needed after the chain ends must be exported to a different persistent
+path before exit. Direct chains such as `main_target.py` leave no temporary
+DuckDB behind after the expression completes.
 
 ## Row filters
 
@@ -214,10 +242,14 @@ names are visible next to the chained operations.
 uv run python src/main_target.py
 ```
 
-The chain copies `data/raw/kkbox.duckdb` to `data/work/kkbox.tmp.duckdb`, applies
-the transforms to that copy, and exports `data/work/kkbox.merged.duckdb`.
-Reruns replace both disposable work files. Paths resolve from the script file,
-so execution does not depend on the shell's current directory.
+The active chain copies `data/raw/kkbox.duckdb` to
+`data/work/kkbox.tmp.duckdb`, merges the versioned raw tables in place, emits
+table summaries, and deletes the temporary database when the chain expression
+ends. The later ID mapping, intersection, value mapping, date formatting, table
+deletion, and persistent export examples are currently commented and do not
+run. Re-enable an explicit `export()` step when a persistent research artifact
+is required. Paths resolve from the script file, so execution does not depend
+on the shell's current directory.
 
 This target entrypoint prepares merged, common-user relational tables for
 experimentation. It does not replace the canonical pipeline's churn-transition

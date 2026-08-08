@@ -8,16 +8,50 @@ import json
 import os
 import shutil
 import threading
+import weakref
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from datetime import datetime, timedelta
 from functools import wraps
 from pathlib import Path
 from time import perf_counter
+from types import TracebackType
 from typing import Any, Literal, Self
 from uuid import uuid4
 
 import duckdb
+from rich import box
+from rich.cells import cell_len
+from rich.console import Console
+from rich.table import Table
+from rich.text import Text
+
+
+def _database_artifacts(db_path: Path) -> tuple[Path, ...]:
+    partial = db_path.with_suffix(db_path.suffix + ".partial")
+    return (
+        Path(f"{db_path}.wal"),
+        Path(f"{partial}.wal"),
+        partial,
+        db_path,
+    )
+
+
+def _cleanup_database_paths(paths: set[Path], *, strict: bool = False) -> None:
+    errors: list[tuple[Path, OSError]] = []
+    for db_path in tuple(paths):
+        path_failed = False
+        for artifact in _database_artifacts(db_path):
+            try:
+                artifact.unlink(missing_ok=True)
+            except OSError as error:
+                path_failed = True
+                errors.append((artifact, error))
+        if not path_failed:
+            paths.discard(db_path)
+    if strict and errors:
+        details = "; ".join(f"{path}: {error}" for path, error in errors)
+        raise OSError(details)
 
 
 class DuckDBTransformError(RuntimeError):
@@ -35,9 +69,7 @@ def _observed(method: Callable[..., Any]) -> Callable[..., Any]:
             return method(self, *args, **kwargs)
         bound = signature.bind(self, *args, **kwargs)
         bound.apply_defaults()
-        arguments = {
-            name: value for name, value in bound.arguments.items() if name != "self"
-        }
+        arguments = {name: value for name, value in bound.arguments.items() if name != "self"}
         return self._execute_observed(
             method.__name__,
             arguments,
@@ -77,6 +109,20 @@ class DuckDBTransformer:
         self._console_logging_enabled = True
         self._observation_depth = 0
         self._operation_history: list[dict[str, Any]] = []
+        self._console = Console()
+        self._progress_lock = threading.RLock()
+        self._progress_stop: threading.Event | None = None
+        self._progress_thread: threading.Thread | None = None
+        self._progress_started: float | None = None
+        self._progress_operation: str | None = None
+        self._progress_status: str | None = None
+        self._progress_line_width = 0
+        self._owned_temp_paths: set[Path] = set()
+        self._temp_finalizer = weakref.finalize(
+            self,
+            _cleanup_database_paths,
+            self._owned_temp_paths,
+        )
 
     @property
     def completed_steps(self) -> tuple[str, ...]:
@@ -95,6 +141,38 @@ class DuckDBTransformer:
         """Return detached copies of per-method before/after reports."""
 
         return tuple(deepcopy(record) for record in self._operation_history)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        del exc_type, traceback
+        try:
+            self.close()
+        except Exception as cleanup_error:
+            if exc_value is None:
+                raise
+            exc_value.add_note(f"temporary database cleanup also failed: {cleanup_error}")
+
+    def close(self) -> None:
+        """Stop console activity and delete every temporary database owned by this chain."""
+
+        self._stop_operation_progress()
+        if not self._owned_temp_paths:
+            if self._temp_finalizer.alive:
+                self._temp_finalizer.detach()
+            return
+        try:
+            _cleanup_database_paths(self._owned_temp_paths, strict=True)
+        except OSError as error:
+            raise self._error(f"temporary database cleanup failed: {error}") from error
+        if self._temp_finalizer.alive:
+            self._temp_finalizer.detach()
 
     @_observed
     def set(
@@ -129,7 +207,13 @@ class DuckDBTransformer:
                 raise self._error(
                     f"temporary database already exists: {destination}; pass overwrite=True"
                 )
-            self._copy_database(self.db_path, destination, overwrite=overwrite)
+            self._copy_database(
+                self.db_path,
+                destination,
+                overwrite=overwrite,
+                discard_existing=True,
+            )
+            self._own_temp_database(destination)
             self.db_path = destination
             connection = self._connect()
             connection.close()
@@ -209,9 +293,7 @@ class DuckDBTransformer:
             for table in selected:
                 table_sql = self._quote_identifier(table)
                 schema = self._table_schema(connection, table)
-                row_count = connection.execute(
-                    f"SELECT count(*) FROM {table_sql}"
-                ).fetchone()[0]
+                row_count = connection.execute(f"SELECT count(*) FROM {table_sql}").fetchone()[0]
                 summary[table] = {
                     "row_count": row_count,
                     "column_count": len(schema),
@@ -221,13 +303,7 @@ class DuckDBTransformer:
             connection.close()
         self._last_summary = summary
         if emit:
-            for table, values in summary.items():
-                self._emit_operation(
-                    step_name,
-                    "SUMMARY",
-                    f"{table}: rows={values['row_count']:,}, "
-                    f"columns={values['column_count']}",
-                )
+            self._emit_summary(step_name, summary)
         self._completed_steps.append(step_name)
         return self
 
@@ -254,9 +330,7 @@ class DuckDBTransformer:
             first_schema = schemas[sources[0]]
             mismatches = [table for table, schema in schemas.items() if schema != first_schema]
             if mismatches:
-                raise self._error(
-                    f"concat schema mismatch against {sources[0]}: {mismatches}"
-                )
+                raise self._error(f"concat schema mismatch against {sources[0]}: {mismatches}")
             if key is not None:
                 self._quote_identifier(key)
                 self._require_columns(first_schema, (key,), sources[0])
@@ -279,8 +353,7 @@ class DuckDBTransformer:
             for priority, table in enumerate(sources):
                 table_sql = self._quote_identifier(table)
                 union_parts.append(
-                    f"SELECT *, {priority}::INTEGER AS __kkbox_source_priority "
-                    f"FROM {table_sql}"
+                    f"SELECT *, {priority}::INTEGER AS __kkbox_source_priority FROM {table_sql}"
                 )
             union_sql = " UNION ALL BY NAME ".join(union_parts)
             if key is None:
@@ -405,8 +478,7 @@ class DuckDBTransformer:
                     raise self._error(f"source and destination ID columns are identical: {id_col}")
                 if id_col in schemas[table] and not overwrite_id_col:
                     raise self._error(
-                        f"ID column already exists in {table}: {id_col}; "
-                        "pass overwrite_id_col=True"
+                        f"ID column already exists in {table}: {id_col}; pass overwrite_id_col=True"
                     )
 
             union_sql = " UNION ".join(
@@ -415,9 +487,7 @@ class DuckDBTransformer:
                 for table, source_col in pairs
             )
             id_expression = (
-                "row_number() OVER (ORDER BY source_id) - 1"
-                if id_type is int
-                else "md5(source_id)"
+                "row_number() OVER (ORDER BY source_id) - 1" if id_type is int else "md5(source_id)"
             )
             map_query = (
                 f"SELECT source_id, {id_expression} AS {self._quote_identifier(id_col)} "
@@ -498,8 +568,7 @@ class DuckDBTransformer:
             for table in selected:
                 self._require_columns(self._table_schema(connection, table), (on,), table)
             intersection_query = " INTERSECT ".join(
-                f"SELECT {on_sql} FROM {self._quote_identifier(table)}"
-                for table in selected
+                f"SELECT {on_sql} FROM {self._quote_identifier(table)}" for table in selected
             )
             if remove_non_intersected:
                 connection.execute("BEGIN TRANSACTION")
@@ -609,9 +678,9 @@ class DuckDBTransformer:
                                 f"{column_sql} AS {self._quote_identifier(destination)}"
                             )
                     table_sql = self._quote_identifier(table)
-                    row_count = connection.execute(
-                        f"SELECT count(*) FROM {table_sql}"
-                    ).fetchone()[0]
+                    row_count = connection.execute(f"SELECT count(*) FROM {table_sql}").fetchone()[
+                        0
+                    ]
                     staging = self._create_staging(
                         connection,
                         f"SELECT {', '.join(expressions)} FROM {table_sql}",
@@ -657,9 +726,9 @@ class DuckDBTransformer:
                         raise self._error(f"cannot remove every column from {table}")
                     exclusions = ", ".join(self._quote_identifier(col) for col in present)
                     table_sql = self._quote_identifier(table)
-                    row_count = connection.execute(
-                        f"SELECT count(*) FROM {table_sql}"
-                    ).fetchone()[0]
+                    row_count = connection.execute(f"SELECT count(*) FROM {table_sql}").fetchone()[
+                        0
+                    ]
                     staging = self._create_staging(
                         connection,
                         f"SELECT * EXCLUDE ({exclusions}) FROM {table_sql}",
@@ -728,9 +797,9 @@ class DuckDBTransformer:
                         )
                         base = f"* EXCLUDE ({excluded})"
                     table_sql = self._quote_identifier(table)
-                    row_count = connection.execute(
-                        f"SELECT count(*) FROM {table_sql}"
-                    ).fetchone()[0]
+                    row_count = connection.execute(f"SELECT count(*) FROM {table_sql}").fetchone()[
+                        0
+                    ]
                     staging = self._create_staging(
                         connection,
                         f"SELECT {base}, {', '.join(additions)} FROM {table_sql}",
@@ -801,7 +870,9 @@ class DuckDBTransformer:
                         if isinstance(result, Mapping):
                             missing = set(outputs) - result.keys()
                             if missing:
-                                raise ValueError(f"mapped result missing outputs: {sorted(missing)}")
+                                raise ValueError(
+                                    f"mapped result missing outputs: {sorted(missing)}"
+                                )
                             return {column: result[column] for column in outputs}
                         if len(outputs) == 1 and not isinstance(result, (tuple, list)):
                             values_out = (result,)
@@ -819,20 +890,19 @@ class DuckDBTransformer:
                     connection.create_function(
                         function_name,
                         mapped,
-                        [
-                            duckdb.struct_type(
-                                {column: schema[column] for column in input_columns}
-                            )
-                        ],
+                        [duckdb.struct_type({column: schema[column] for column in input_columns})],
                         duckdb.struct_type(dict(zip(outputs, output_types, strict=True))),
                         null_handling=null_handling,
                         side_effects=False,
                     )
-                    arguments = "struct_pack(" + ", ".join(
-                        f"{self._quote_identifier(column)} := "
-                        f"{self._quote_identifier(column)}"
-                        for column in input_columns
-                    ) + ")"
+                    arguments = (
+                        "struct_pack("
+                        + ", ".join(
+                            f"{self._quote_identifier(column)} := {self._quote_identifier(column)}"
+                            for column in input_columns
+                        )
+                        + ")"
+                    )
                     function_sql = self._quote_identifier(function_name)
                     replacements_sql = ", ".join(
                         f"({function_sql}({arguments})).{self._quote_identifier(column)} "
@@ -851,9 +921,9 @@ class DuckDBTransformer:
                     if additions_sql:
                         select_parts.append(additions_sql)
                     table_sql = self._quote_identifier(table)
-                    row_count = connection.execute(
-                        f"SELECT count(*) FROM {table_sql}"
-                    ).fetchone()[0]
+                    row_count = connection.execute(f"SELECT count(*) FROM {table_sql}").fetchone()[
+                        0
+                    ]
                     staging = self._create_staging(
                         connection,
                         f"SELECT {', '.join(select_parts)} FROM {table_sql}",
@@ -925,13 +995,11 @@ class DuckDBTransformer:
                                 f"CAST({column_sql} AS DOUBLE) * "
                                 f"INTERVAL '{microseconds} microseconds'"
                             )
-                        expressions.append(
-                            f"{expression} AS {self._quote_identifier(column)}"
-                        )
+                        expressions.append(f"{expression} AS {self._quote_identifier(column)}")
                     table_sql = self._quote_identifier(table)
-                    row_count = connection.execute(
-                        f"SELECT count(*) FROM {table_sql}"
-                    ).fetchone()[0]
+                    row_count = connection.execute(f"SELECT count(*) FROM {table_sql}").fetchone()[
+                        0
+                    ]
                     staging = self._create_staging(
                         connection,
                         f"SELECT * REPLACE ({', '.join(expressions)}) FROM {table_sql}",
@@ -996,42 +1064,18 @@ class DuckDBTransformer:
         scope = self._operation_scope(operation, arguments)
         started_at = datetime.now().astimezone().isoformat()
         started = perf_counter()
-        self._emit_operation(
-            operation,
-            "START",
-            f"db={self.db_path} {self._format_scope(scope)}",
-        )
-        stop_progress = threading.Event()
-
-        def report_progress() -> None:
-            while not stop_progress.wait(self._progress_interval):
-                self._emit_operation(
-                    operation,
-                    "PROGRESS",
-                    f"elapsed={perf_counter() - started:.1f}s",
-                )
-
-        progress = threading.Thread(
-            target=report_progress,
-            name=f"kkbox-{operation}-progress",
-            daemon=True,
-        )
-        progress.start()
+        self._emit_scope(operation, scope)
+        self._start_operation_progress(operation, "profiling input")
         try:
-            self._emit_operation(operation, "PROGRESS", "profiling targets before transform")
             before = self._capture_operation_snapshot(scope)
             self._emit_snapshot(operation, "BEFORE", before)
-            self._emit_operation(operation, "PROGRESS", "transform running")
+            self._update_operation_progress("transform running")
             self._observation_depth += 1
             try:
                 try:
                     result = invoke()
                 except Exception as error:
-                    self._emit_operation(
-                        operation,
-                        "PROGRESS",
-                        "profiling targets after failed transform",
-                    )
+                    self._update_operation_progress("profiling failed result")
                     after = self._capture_operation_snapshot(scope)
                     comparison = self._compare_operation_snapshots(before, after)
                     elapsed = perf_counter() - started
@@ -1049,16 +1093,13 @@ class DuckDBTransformer:
                     self._operation_history.append(record)
                     self._emit_snapshot(operation, "AFTER", after)
                     self._emit_comparison(operation, comparison)
-                    self._emit_operation(
-                        operation,
-                        "ERROR",
-                        f"elapsed={elapsed:.3f}s {type(error).__name__}: {error}",
-                    )
+                    self._emit_error(operation, error)
+                    self._finish_operation_progress("ERROR")
                     raise
             finally:
                 self._observation_depth -= 1
 
-            self._emit_operation(operation, "PROGRESS", "profiling final targets")
+            self._update_operation_progress("profiling final result")
             after = self._capture_operation_snapshot(scope)
             comparison = self._compare_operation_snapshots(before, after)
             elapsed = perf_counter() - started
@@ -1075,11 +1116,10 @@ class DuckDBTransformer:
             self._operation_history.append(record)
             self._emit_snapshot(operation, "AFTER", after)
             self._emit_comparison(operation, comparison)
-            self._emit_operation(operation, "DONE", f"elapsed={elapsed:.3f}s")
+            self._finish_operation_progress("DONE")
             return result
         finally:
-            stop_progress.set()
-            progress.join()
+            self._stop_operation_progress()
 
     def _operation_scope(
         self,
@@ -1099,11 +1139,7 @@ class DuckDBTransformer:
             tables = self._scope_names(arguments.get("src"))
             destination = str(arguments.get("dst"))
             tables = self._merge_scope_names(tables, (destination,))
-            key_name = (
-                arguments.get("key")
-                if operation == "concat_tables"
-                else arguments.get("on")
-            )
+            key_name = arguments.get("key") if operation == "concat_tables" else arguments.get("on")
             columns = self._scope_names(key_name, allow_all=False)
         elif operation == "create_unique_id":
             pairs = tuple(arguments.get("base_ids") or ())
@@ -1120,9 +1156,7 @@ class DuckDBTransformer:
         elif operation == "rename_col":
             tables = self._scope_names(arguments.get("tables", "all"))
             mappings = tuple(arguments.get("map") or ())
-            columns = self._deduplicate_names(
-                *(str(name) for pair in mappings for name in pair)
-            )
+            columns = self._deduplicate_names(*(str(name) for pair in mappings for name in pair))
         elif operation in {"remove_col", "format_datetime"}:
             tables = self._scope_names(arguments.get("tables", "all"))
             columns = self._scope_names(arguments.get("cols"), allow_all=False)
@@ -1197,9 +1231,7 @@ class DuckDBTransformer:
     ) -> dict[str, Any]:
         schema = self._table_schema(connection, table)
         table_sql = self._quote_identifier(table)
-        existing_targets = tuple(
-            column for column in target_columns if column in schema
-        )
+        existing_targets = tuple(column for column in target_columns if column in schema)
         expressions = ["count(*)"]
         if self._profile_columns:
             for column in existing_targets:
@@ -1214,9 +1246,7 @@ class DuckDBTransformer:
                         f"sum(hash({column_sql})::HUGEINT)",
                     )
                 )
-        values = connection.execute(
-            f"SELECT {', '.join(expressions)} FROM {table_sql}"
-        ).fetchone()
+        values = connection.execute(f"SELECT {', '.join(expressions)} FROM {table_sql}").fetchone()
         row_count = values[0]
         profiles: dict[str, dict[str, Any]] = {}
         offset = 1
@@ -1277,7 +1307,9 @@ class DuckDBTransformer:
                 state = (
                     "created"
                     if new.get("exists")
-                    else "removed" if old.get("exists") else "missing"
+                    else "removed"
+                    if old.get("exists")
+                    else "missing"
                 )
                 comparison["tables"][table] = {"state": state}
                 continue
@@ -1300,7 +1332,9 @@ class DuckDBTransformer:
                     state = (
                         "created"
                         if new_profile.get("exists")
-                        else "removed" if old_profile.get("exists") else "missing"
+                        else "removed"
+                        if old_profile.get("exists")
+                        else "missing"
                     )
                     column_comparison[column] = {"state": state}
                     continue
@@ -1317,10 +1351,8 @@ class DuckDBTransformer:
                     "max_before": old_profile.get("max"),
                     "max_after": new_profile.get("max"),
                     "content_changed": (
-                        old_profile.get("value_fingerprint")
-                        != new_profile.get("value_fingerprint")
-                        if "value_fingerprint" in old_profile
-                        and "value_fingerprint" in new_profile
+                        old_profile.get("value_fingerprint") != new_profile.get("value_fingerprint")
+                        if "value_fingerprint" in old_profile and "value_fingerprint" in new_profile
                         else None
                     ),
                 }
@@ -1350,92 +1382,408 @@ class DuckDBTransformer:
         phase: str,
         snapshot: Mapping[str, Any],
     ) -> None:
+        report = Table(
+            title=Text(f"{operation} · {phase} TABLES", style="bold cyan"),
+            box=box.ROUNDED,
+            header_style="bold",
+            show_lines=False,
+        )
+        report.add_column("Table", overflow="fold")
+        report.add_column("State")
+        report.add_column("Rows", justify="right")
+        report.add_column("Cols", justify="right")
+        target_rows: list[tuple[str, ...]] = []
         if snapshot.get("error"):
-            self._emit_operation(operation, phase, f"snapshot_error={snapshot['error']}")
+            report.add_row(
+                str(snapshot.get("database", "database")),
+                f"snapshot error: {snapshot['error']}",
+                "",
+                "",
+            )
+            self._emit_renderable(report)
             return
         if not snapshot.get("database_exists"):
-            self._emit_operation(operation, phase, f"database_missing={snapshot['database']}")
+            report.add_row(
+                str(snapshot["database"]),
+                "database missing",
+                "",
+                "",
+            )
+            self._emit_renderable(report)
             return
-        for table, values in snapshot.get("tables", {}).items():
+        for table_name, values in snapshot.get("tables", {}).items():
             if not values.get("exists"):
-                self._emit_operation(operation, phase, f"table={table} missing")
+                table_row = (
+                    table_name,
+                    "missing",
+                    "",
+                    "",
+                )
+                report.add_row(*table_row)
                 continue
-            self._emit_operation(
-                operation,
-                phase,
-                f"table={table} rows={values['row_count']:,} "
-                f"columns={values['column_count']}",
+            report.add_row(
+                table_name,
+                "ready",
+                self._format_log_value(values["row_count"]),
+                self._format_log_value(values["column_count"]),
             )
             for column, profile in values.get("target_columns", {}).items():
                 if not profile.get("exists"):
-                    self._emit_operation(
-                        operation,
-                        phase,
-                        f"table={table} column={column} missing",
+                    target_rows.append(
+                        (
+                            table_name,
+                            column,
+                            "target missing",
+                            "",
+                            "",
+                            "",
+                            "",
+                        )
                     )
                     continue
-                detail = f"table={table} column={column} type={profile['type']}"
-                if "null_count" in profile:
-                    detail += (
-                        f" nulls={profile['null_count']:,} "
-                        f"approx_unique={profile['approx_unique']:,} "
-                        f"min={profile['min']!r} max={profile['max']!r}"
+                target_rows.append(
+                    (
+                        table_name,
+                        column,
+                        "target",
+                        str(profile["type"]),
+                        self._format_log_value(profile.get("null_count")),
+                        self._format_log_value(profile.get("approx_unique")),
+                        self._format_log_pair(profile.get("min"), profile.get("max")),
                     )
-                self._emit_operation(operation, phase, detail)
+                )
+        self._emit_renderable(report)
+        if not target_rows:
+            return
+        target_report = Table(
+            title=Text(f"{operation} · {phase} TARGET COLUMNS", style="bold cyan"),
+            box=box.ROUNDED,
+            header_style="bold",
+        )
+        for heading in (
+            "Table",
+            "Column",
+            "State",
+            "Type",
+            "Nulls",
+            "Approx unique",
+            "Range",
+        ):
+            target_report.add_column(heading, overflow="fold")
+        for row in target_rows:
+            target_report.add_row(*row)
+        self._emit_renderable(target_report)
 
     def _emit_comparison(
         self,
         operation: str,
         comparison: Mapping[str, Any],
     ) -> None:
+        table_report = Table(
+            title=Text(f"{operation} · TABLE COMPARISON", style="bold cyan"),
+            box=box.ROUNDED,
+            header_style="bold",
+        )
+        table_report.add_column("Table", overflow="fold")
+        table_report.add_column("State")
+        table_report.add_column("Rows before → after", justify="right")
+        table_report.add_column("Δ rows", justify="right")
+        table_report.add_column("Cols before → after", justify="right")
+        table_report.add_column("Schema changes", overflow="fold")
+
+        column_rows: list[tuple[str, ...]] = []
         for table, values in comparison.get("tables", {}).items():
             if values["state"] != "retained":
-                self._emit_operation(
-                    operation,
-                    "COMPARE",
-                    f"table={table} state={values['state']}",
-                )
+                table_report.add_row(table, str(values["state"]), "", "", "", "")
                 continue
-            detail = (
-                f"table={table} rows={values['row_count_before']:,}"
-                f"->{values['row_count_after']:,} delta={values['row_count_delta']:+,} "
-                f"columns={values['column_count_before']}->{values['column_count_after']}"
+            schema_changes = self._format_schema_changes(values)
+            table_report.add_row(
+                table,
+                "retained",
+                self._format_log_pair(
+                    values["row_count_before"],
+                    values["row_count_after"],
+                ),
+                self._format_log_delta(values["row_count_delta"]),
+                self._format_log_pair(
+                    values["column_count_before"],
+                    values["column_count_after"],
+                ),
+                schema_changes,
             )
-            if values["columns_added"]:
-                detail += f" added={list(values['columns_added'])}"
-            if values["columns_removed"]:
-                detail += f" removed={list(values['columns_removed'])}"
-            if values["type_changes"]:
-                detail += f" type_changes={values['type_changes']}"
-            self._emit_operation(operation, "COMPARE", detail)
             for column, column_values in values["target_columns"].items():
                 if column_values["state"] != "retained":
-                    column_detail = f"state={column_values['state']}"
+                    column_rows.append((table, column, str(column_values["state"]), "", "", ""))
                 else:
                     changed = column_values["content_changed"]
                     changed_text = "unknown" if changed is None else str(changed).lower()
-                    column_detail = (
-                        f"type={column_values['type_before']}->{column_values['type_after']} "
-                        f"nulls={column_values['null_count_before']}"
-                        f"->{column_values['null_count_after']} "
-                        f"approx_unique={column_values['approx_unique_before']}"
-                        f"->{column_values['approx_unique_after']} "
-                        f"content_changed={changed_text}"
+                    column_rows.append(
+                        (
+                            table,
+                            column,
+                            self._format_log_pair(
+                                column_values["type_before"],
+                                column_values["type_after"],
+                            ),
+                            self._format_log_pair(
+                                column_values["null_count_before"],
+                                column_values["null_count_after"],
+                            ),
+                            self._format_log_pair(
+                                column_values["approx_unique_before"],
+                                column_values["approx_unique_after"],
+                            ),
+                            changed_text,
+                        )
                     )
-                self._emit_operation(
-                    operation,
-                    "COMPARE",
-                    f"table={table} column={column} {column_detail}",
-                )
+        self._emit_renderable(table_report)
+        if not column_rows:
+            return
+        column_report = Table(
+            title=Text(f"{operation} · COLUMN COMPARISON", style="bold cyan"),
+            box=box.ROUNDED,
+            header_style="bold",
+        )
+        for heading in (
+            "Table",
+            "Column",
+            "Type / state",
+            "Nulls before → after",
+            "Unique before → after",
+            "Changed",
+        ):
+            column_report.add_column(heading, overflow="fold")
+        for row in column_rows:
+            column_report.add_row(*row)
+        self._emit_renderable(column_report)
 
-    def _emit_operation(self, operation: str, phase: str, detail: str) -> None:
+    def _emit_scope(self, operation: str, scope: Mapping[str, Any]) -> None:
+        report = Table(
+            title=Text(f"{operation} · START", style="bold cyan"),
+            box=box.ROUNDED,
+            show_header=False,
+        )
+        report.add_column("Field", style="bold")
+        report.add_column("Value", overflow="fold")
+        report.add_row("Database", str(self.db_path))
+        report.add_row("Tables", self._format_scope_value(scope.get("tables", "all")))
+        report.add_row("Columns", self._format_scope_value(scope.get("columns", ())))
+        destination = scope.get("destination")
+        if destination:
+            report.add_row("Destination", str(destination))
+        self._emit_renderable(report)
+
+    def _emit_summary(
+        self,
+        operation: str,
+        summary: Mapping[str, Mapping[str, Any]],
+    ) -> None:
+        report = Table(
+            title=Text(f"{operation} · SUMMARY", style="bold cyan"),
+            box=box.ROUNDED,
+            header_style="bold",
+        )
+        report.add_column("Table", overflow="fold")
+        report.add_column("Rows", justify="right")
+        report.add_column("Columns", justify="right")
+        for table, values in summary.items():
+            report.add_row(
+                table,
+                self._format_log_value(values["row_count"]),
+                self._format_log_value(values["column_count"]),
+            )
+        self._emit_renderable(report)
+
+    def _emit_error(self, operation: str, error: Exception) -> None:
+        report = Table(
+            title=Text(f"{operation} · ERROR", style="bold red"),
+            box=box.ROUNDED,
+            show_header=False,
+        )
+        report.add_column("Field", style="bold")
+        report.add_column("Value", overflow="fold")
+        report.add_row("Exception", type(error).__name__)
+        report.add_row("Message", self._first_line(error))
+        self._emit_renderable(report)
+
+    def _start_operation_progress(self, operation: str, status: str) -> None:
+        if not self._log_steps or not self._console_logging_enabled:
+            return
+        stop = threading.Event()
+        self._progress_stop = stop
+        self._progress_started = perf_counter()
+        self._progress_operation = operation
+        self._progress_status = status
+
+        def refresh_progress() -> None:
+            while not stop.wait(self._progress_interval):
+                self._write_progress_line()
+
+        progress_thread = threading.Thread(
+            target=refresh_progress,
+            name=f"kkbox-{operation}-progress",
+            daemon=True,
+        )
+        self._progress_thread = progress_thread
+        try:
+            self._write_progress_line()
+            progress_thread.start()
+        except Exception:  # noqa: BLE001
+            self._disable_console_logging()
+
+    def _update_operation_progress(self, status: str) -> None:
+        if self._progress_thread is None:
+            return
+        self._progress_status = status
+        self._write_progress_line()
+
+    def _finish_operation_progress(self, status: str) -> None:
+        stop = self._progress_stop
+        progress_thread = self._progress_thread
+        if stop is None or progress_thread is None:
+            return
+        stop.set()
+        if progress_thread.is_alive():
+            progress_thread.join()
+        self._progress_status = status
+        try:
+            self._write_progress_line(final=True)
+        except Exception:  # noqa: BLE001
+            self._console_logging_enabled = False
+        finally:
+            self._clear_progress_state()
+
+    def _stop_operation_progress(self) -> None:
+        stop = self._progress_stop
+        progress_thread = self._progress_thread
+        if stop is None or progress_thread is None:
+            return
+        stop.set()
+        if progress_thread.is_alive() and progress_thread is not threading.current_thread():
+            progress_thread.join()
+        try:
+            with self._progress_lock:
+                self._clear_progress_line()
+                self._console.file.write("\n")
+                self._console.file.flush()
+        except Exception:  # noqa: BLE001
+            self._console_logging_enabled = False
+        finally:
+            self._clear_progress_state()
+
+    def _emit_renderable(self, renderable: Any) -> None:
         if not self._log_steps or not self._console_logging_enabled:
             return
         try:
-            print(f"[{operation}] {phase} {detail}", flush=True)
+            with self._progress_lock:
+                progress_active = self._progress_thread is not None
+                if progress_active:
+                    self._clear_progress_line()
+                self._console.print(renderable)
+                if progress_active:
+                    self._write_progress_line_locked()
         # Console observability is best-effort and must not change DB behavior.
         except Exception:  # noqa: BLE001
-            self._console_logging_enabled = False
+            self._disable_console_logging()
+
+    def _disable_console_logging(self) -> None:
+        self._console_logging_enabled = False
+        self._stop_operation_progress()
+
+    def _own_temp_database(self, db_path: Path) -> None:
+        self._owned_temp_paths.add(db_path)
+        if not self._temp_finalizer.alive:
+            self._temp_finalizer = weakref.finalize(
+                self,
+                _cleanup_database_paths,
+                self._owned_temp_paths,
+            )
+
+    def _write_progress_line(self, *, final: bool = False) -> None:
+        if not self._console_logging_enabled:
+            return
+        try:
+            with self._progress_lock:
+                self._write_progress_line_locked(final=final)
+        except Exception:  # noqa: BLE001
+            self._disable_console_logging()
+
+    def _write_progress_line_locked(self, *, final: bool = False) -> None:
+        if self._progress_started is None:
+            return
+        elapsed = perf_counter() - self._progress_started
+        line = (
+            f"{self._progress_operation} │ {self._progress_status} "
+            f"│ elapsed {self._format_elapsed(elapsed)}"
+        )
+        width = cell_len(line)
+        padding = " " * max(0, self._progress_line_width - width)
+        self._console.file.write(f"\r{line}{padding}")
+        if final:
+            self._console.file.write("\n")
+        self._console.file.flush()
+        self._progress_line_width = width
+
+    def _clear_progress_line(self) -> None:
+        self._console.file.write(f"\r{' ' * self._progress_line_width}\r")
+        self._console.file.flush()
+
+    def _clear_progress_state(self) -> None:
+        self._progress_stop = None
+        self._progress_thread = None
+        self._progress_started = None
+        self._progress_operation = None
+        self._progress_status = None
+        self._progress_line_width = 0
+
+    @staticmethod
+    def _format_elapsed(seconds: float) -> str:
+        elapsed = max(0, int(seconds))
+        hours, remainder = divmod(elapsed, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        if hours:
+            return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+        return f"{minutes:02d}:{seconds:02d}"
+
+    @staticmethod
+    def _format_scope_value(value: Any) -> str:
+        if value == "all":
+            return "all"
+        if not value:
+            return "—"
+        if isinstance(value, str):
+            return value
+        return ", ".join(str(item) for item in value)
+
+    @staticmethod
+    def _format_log_value(value: Any) -> str:
+        if value is None:
+            return "—"
+        if isinstance(value, int):
+            return f"{value:,}"
+        return str(value)
+
+    @classmethod
+    def _format_log_pair(cls, before: Any, after: Any) -> str:
+        return f"{cls._format_log_value(before)} → {cls._format_log_value(after)}"
+
+    @staticmethod
+    def _format_log_delta(value: Any) -> str:
+        return "—" if value is None else f"{value:+,}"
+
+    @staticmethod
+    def _first_line(value: Any) -> str:
+        return str(value).splitlines()[0]
+
+    @classmethod
+    def _format_schema_changes(cls, values: Mapping[str, Any]) -> str:
+        changes = [f"+ {name}" for name in values.get("columns_added", ())]
+        changes.extend(f"- {name}" for name in values.get("columns_removed", ()))
+        changes.extend(
+            f"{name}: {cls._format_log_pair(change['before'], change['after'])}"
+            for name, change in values.get("type_changes", {}).items()
+        )
+        return "; ".join(changes) or "—"
 
     @staticmethod
     def _scope_names(
@@ -1484,7 +1832,14 @@ class DuckDBTransformer:
         value = "true" if self._preserve_order else "false"
         connection.execute(f"SET preserve_insertion_order = {value}")
 
-    def _copy_database(self, source: Path, destination: Path, *, overwrite: bool) -> None:
+    def _copy_database(
+        self,
+        source: Path,
+        destination: Path,
+        *,
+        overwrite: bool,
+        discard_existing: bool = False,
+    ) -> None:
         if destination.exists() and not overwrite:
             raise self._error(f"database destination exists: {destination}; pass overwrite=True")
         connection = duckdb.connect(str(source))
@@ -1493,10 +1848,19 @@ class DuckDBTransformer:
         finally:
             connection.close()
         destination.parent.mkdir(parents=True, exist_ok=True)
+        if discard_existing:
+            stale_destination = {destination}
+            _cleanup_database_paths(stale_destination, strict=True)
         partial = destination.with_suffix(destination.suffix + ".partial")
         partial.unlink(missing_ok=True)
-        shutil.copy2(source, partial)
-        os.replace(partial, destination)
+        Path(f"{partial}.wal").unlink(missing_ok=True)
+        try:
+            shutil.copy2(source, partial)
+            os.replace(partial, destination)
+            Path(f"{destination}.wal").unlink(missing_ok=True)
+        finally:
+            partial.unlink(missing_ok=True)
+            Path(f"{partial}.wal").unlink(missing_ok=True)
 
     def _replace_table(
         self,
@@ -1645,10 +2009,7 @@ class DuckDBTransformer:
         table: str,
     ) -> dict[str, str]:
         table_sql = DuckDBTransformer._quote_identifier(table)
-        return {
-            row[0]: row[1]
-            for row in connection.execute(f"DESCRIBE {table_sql}").fetchall()
-        }
+        return {row[0]: row[1] for row in connection.execute(f"DESCRIBE {table_sql}").fetchall()}
 
     def _require_columns(
         self,
@@ -1689,9 +2050,7 @@ class DuckDBTransformer:
     @staticmethod
     def _validate_null_handling(value: str) -> None:
         if value not in {"default", "special"}:
-            raise DuckDBTransformError(
-                "null_handling must be either 'default' or 'special'"
-            )
+            raise DuckDBTransformError("null_handling must be either 'default' or 'special'")
 
     @staticmethod
     def _drop_relation(connection: duckdb.DuckDBPyConnection, relation: str) -> None:

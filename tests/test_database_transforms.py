@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import gc
+import io
+import time
 from pathlib import Path
 
 import duckdb
 import pytest
+from rich.console import Console
 
 from kkbox import FeatureEngineer
 from kkbox.feature_engineering import FeatureEngineeringError
@@ -40,6 +44,94 @@ def test_set_continues_on_an_atomic_database_copy(tmp_path) -> None:
     assert _rows(source, "SELECT * FROM values_table") == [(1,)]
     assert _rows(working, "SELECT * FROM values_table ORDER BY value") == [(1,), (2,)]
     assert engineer.completed_steps == ("set", "sql")
+    Path(f"{working}.wal").touch()
+
+    engineer.close()
+    engineer.close()
+
+    assert source.is_file()
+    assert not working.exists()
+    assert not Path(f"{working}.wal").exists()
+
+
+def test_owned_temp_database_is_removed_when_engineer_lifetime_ends(tmp_path) -> None:
+    source = tmp_path / "source.duckdb"
+    working = tmp_path / "work.duckdb"
+    _execute(source, "CREATE TABLE values_table AS SELECT 1 AS value")
+
+    def create_temporary_chain() -> None:
+        engineer = FeatureEngineer(source).set(temp_db_path=working)
+        assert engineer.db_path == working
+        assert working.is_file()
+
+    create_temporary_chain()
+    gc.collect()
+
+    assert source.is_file()
+    assert not working.exists()
+
+
+def test_context_manager_removes_temp_database_after_failure(tmp_path) -> None:
+    source = tmp_path / "source.duckdb"
+    working = tmp_path / "work.duckdb"
+    _execute(source, "CREATE TABLE values_table AS SELECT 1 AS value")
+
+    with (
+        pytest.raises(RuntimeError, match="research step failed"),
+        FeatureEngineer(source) as engineer,
+    ):
+        engineer.set(temp_db_path=working)
+        assert working.is_file()
+        raise RuntimeError("research step failed")
+
+    assert source.is_file()
+    assert not working.exists()
+
+
+def test_failed_database_copy_removes_partial_file(tmp_path, monkeypatch) -> None:
+    source = tmp_path / "source.duckdb"
+    working = tmp_path / "work.duckdb"
+    partial = working.with_suffix(working.suffix + ".partial")
+    _execute(source, "CREATE TABLE values_table AS SELECT 1 AS value")
+    working.write_bytes(b"stale temporary database")
+
+    def fail_after_partial_copy(source_path: Path, destination_path: Path) -> None:
+        del source_path
+        Path(destination_path).write_bytes(b"incomplete")
+        raise OSError("disk full")
+
+    monkeypatch.setattr("kkbox.transforms.shutil.copy2", fail_after_partial_copy)
+
+    with pytest.raises(OSError, match="disk full"):
+        FeatureEngineer(source).set(temp_db_path=working, overwrite=True)
+
+    assert source.is_file()
+    assert not working.exists()
+    assert not partial.exists()
+
+
+def test_failed_database_export_preserves_previous_destination(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    source = tmp_path / "source.duckdb"
+    exported = tmp_path / "exported.duckdb"
+    partial = exported.with_suffix(exported.suffix + ".partial")
+    _execute(source, "CREATE TABLE values_table AS SELECT 'new' AS value")
+    _execute(exported, "CREATE TABLE values_table AS SELECT 'old' AS value")
+
+    def fail_after_partial_copy(source_path: Path, destination_path: Path) -> None:
+        del source_path
+        Path(destination_path).write_bytes(b"incomplete")
+        raise OSError("disk full")
+
+    monkeypatch.setattr("kkbox.transforms.shutil.copy2", fail_after_partial_copy)
+
+    with pytest.raises(OSError, match="disk full"):
+        FeatureEngineer(source).export(db_path=exported, overwrite=True)
+
+    assert _rows(exported, "SELECT value FROM values_table") == [("old",)]
+    assert not partial.exists()
 
 
 def test_load_parquet_and_concat_versions_with_deterministic_precedence(tmp_path) -> None:
@@ -57,8 +149,7 @@ def test_load_parquet_and_concat_versions_with_deterministic_precedence(tmp_path
     engineer = FeatureEngineer(db_path).set(create=True).load_parquet({"loaded": parquet})
     _execute(
         db_path,
-        "CREATE TABLE version_2 AS SELECT * FROM "
-        "(VALUES (1, 'new'), (3, 'c')) rows(id, value)",
+        "CREATE TABLE version_2 AS SELECT * FROM (VALUES (1, 'new'), (3, 'c')) rows(id, value)",
     )
 
     result = engineer.concat_tables(
@@ -82,8 +173,7 @@ def test_merge_table_rejects_ambiguous_version_columns(tmp_path) -> None:
     db_path = tmp_path / "work.duckdb"
     _execute(
         db_path,
-        "CREATE TABLE v1(id BIGINT, value VARCHAR); "
-        "CREATE TABLE v2(id BIGINT, value VARCHAR)",
+        "CREATE TABLE v1(id BIGINT, value VARCHAR); CREATE TABLE v2(id BIGINT, value VARCHAR)",
     )
 
     with pytest.raises(FeatureEngineeringError, match="ambiguous non-key columns"):
@@ -216,7 +306,9 @@ def test_datetime_summary_and_database_export_are_chainable(tmp_path, capsys) ->
         .export(db_path=exported)
     )
 
-    assert "events: rows=2, columns=2" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "table_summary · SUMMARY" in output
+    assert "events" in output
     assert engineer.last_summary["events"]["row_count"] == 2
     assert _rows(
         exported,
@@ -244,9 +336,7 @@ def test_all_table_selection_skips_missing_columns_but_explicit_selection_fails(
 
     engineer = FeatureEngineer(db_path).remove_col(cols=("score",))
 
-    assert _rows(db_path, "DESCRIBE with_score") == [
-        ("id", "BIGINT", "YES", None, None, None)
-    ]
+    assert _rows(db_path, "DESCRIBE with_score") == [("id", "BIGINT", "YES", None, None, None)]
     assert [row[0] for row in _rows(db_path, "DESCRIBE without_score")] == ["id", "value"]
     with pytest.raises(FeatureEngineeringError, match="missing columns"):
         engineer.remove_col(("without_score",), cols=("score",))
@@ -314,16 +404,23 @@ def test_method_log_profiles_target_column_and_compares_result(
     )
 
     output = capsys.readouterr().out
-    assert "[map] START" in output
-    assert "tables=members columns=gender" in output
-    assert "[map] BEFORE table=members rows=2 columns=2" in output
-    assert "[map] BEFORE table=members column=gender type=VARCHAR" in output
-    assert "[map] PROGRESS transform running" in output
-    assert "[map] AFTER table=members column=gender type=BIGINT" in output
-    assert "[map] COMPARE table=members rows=2->2 delta=+0" in output
-    assert "[map] COMPARE table=members column=gender" in output
-    assert "content_changed=true" in output
-    assert "[map] DONE elapsed=" in output
+    assert "map · START" in output
+    assert "Database" in output
+    assert "members" in output
+    assert "gender" in output
+    assert "map · BEFORE" in output
+    assert "map · BEFORE TARGET COLUMNS" in output
+    assert "Approx unique" in output
+    assert "VARCHAR" in output
+    assert "map · AFTER" in output
+    assert "BIGINT" in output
+    assert "map · TABLE COMPARISON" in output
+    assert "Rows before" in output
+    assert "+0" in output
+    assert "map · COLUMN COMPARISON" in output
+    assert "Changed" in output
+    assert "true" in output
+    assert "map │ DONE │ elapsed" in output
 
     record = engineer.operation_history[-1]
     comparison = record["comparison"]["tables"]["members"]
@@ -342,6 +439,29 @@ def test_method_log_profiles_target_column_and_compares_result(
     assert comparison["target_columns"]["gender"]["content_changed"] is True
 
 
+def test_elapsed_progress_refreshes_one_terminal_line(tmp_path) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(db_path, "CREATE TABLE features AS SELECT 1::BIGINT AS score")
+    output = io.StringIO()
+    engineer = FeatureEngineer(db_path, progress_interval=0.01)
+    engineer._console = Console(
+        file=output,
+        force_terminal=True,
+        force_interactive=True,
+        color_system=None,
+        width=100,
+    )
+
+    engineer._start_operation_progress("demo", "running")
+    time.sleep(0.15)
+    engineer._finish_operation_progress("DONE")
+
+    progress_output = output.getvalue()
+    assert "\r" in progress_output
+    assert "demo │ DONE │ elapsed" in progress_output
+    assert "PROGRESS" not in progress_output
+
+
 def test_failed_method_log_records_unchanged_result(tmp_path, capsys) -> None:
     db_path = tmp_path / "work.duckdb"
     _execute(db_path, "CREATE TABLE features AS SELECT 1::BIGINT AS score")
@@ -351,10 +471,15 @@ def test_failed_method_log_records_unchanged_result(tmp_path, capsys) -> None:
         engineer.sql("UPDATE missing_table SET score = 2")
 
     output = capsys.readouterr().out
-    assert "[sql] START" in output
-    assert "[sql] AFTER table=features rows=1 columns=1" in output
-    assert "[sql] COMPARE table=features rows=1->1 delta=+0" in output
-    assert "[sql] ERROR elapsed=" in output
+    assert "sql · START" in output
+    assert "sql · AFTER" in output
+    assert "features" in output
+    assert "sql · TABLE COMPARISON" in output
+    assert "+0" in output
+    assert "sql · ERROR" in output
+    assert "FeatureEngineeringError" in output
+    assert "sql │ ERROR │ elapsed" in output
+    assert "│ elapsed" in output
     record = engineer.operation_history[-1]
     assert record["status"] == "failed"
     assert record["comparison"]["tables"]["features"]["row_count_delta"] == 0
@@ -382,7 +507,7 @@ def test_console_failure_does_not_abort_or_mask_transform(tmp_path, monkeypatch)
         raise BrokenPipeError("closed consumer")
 
     with monkeypatch.context() as patch:
-        patch.setattr("builtins.print", fail_console)
+        patch.setattr(engineer._console, "print", fail_console)
         engineer.summary()
         engineer.sql("UPDATE features SET score = 2")
         with pytest.raises(FeatureEngineeringError, match="SQL step failed"):
