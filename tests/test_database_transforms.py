@@ -307,7 +307,7 @@ def test_datetime_summary_and_database_export_are_chainable(tmp_path, capsys) ->
     )
 
     output = capsys.readouterr().out
-    assert "table_summary · SUMMARY" in output
+    assert "STEP 03 · table_summary · SUMMARY" in output
     assert "events" in output
     assert engineer.last_summary["events"]["row_count"] == 2
     assert _rows(
@@ -384,6 +384,28 @@ def test_batch_map_cannot_overwrite_user_key(tmp_path, method_name) -> None:
     assert _rows(db_path, "SELECT * FROM features") == [(1,)]
 
 
+def test_chain_logs_increment_top_level_step_numbers(tmp_path, capsys) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(db_path, "CREATE TABLE features AS SELECT 1::BIGINT AS score")
+    engineer = FeatureEngineer(db_path)
+
+    engineer.sql("UPDATE features SET score = 2").table_summary(("features",))
+
+    output = capsys.readouterr().out
+    assert "STEP 01 START · sql" in output
+    assert "STEP 01 END · sql │ DONE │ elapsed" in output
+    assert "STEP 02 START · table_summary" in output
+    assert "STEP 02 · table_summary · SUMMARY" in output
+    assert "STEP 02 END · table_summary │ DONE │ elapsed" in output
+    assert [record["step_number"] for record in engineer.operation_history] == [1, 2]
+
+
+def test_default_progress_interval_is_one_second(tmp_path) -> None:
+    engineer = FeatureEngineer(tmp_path / "missing.duckdb")
+
+    assert engineer._progress_interval == 1.0
+
+
 def test_method_log_profiles_target_column_and_compares_result(
     tmp_path,
     capsys,
@@ -404,26 +426,27 @@ def test_method_log_profiles_target_column_and_compares_result(
     )
 
     output = capsys.readouterr().out
-    assert "map · START" in output
+    assert "STEP 01 START · map" in output
     assert "Database" in output
     assert "members" in output
     assert "gender" in output
-    assert "map · BEFORE" in output
-    assert "map · BEFORE TARGET COLUMNS" in output
+    assert "STEP 01 · map · BEFORE" in output
+    assert "STEP 01 · map · BEFORE TARGET COLUMNS" in output
     assert "Approx unique" in output
     assert "VARCHAR" in output
-    assert "map · AFTER" in output
+    assert "STEP 01 · map · AFTER" in output
     assert "BIGINT" in output
-    assert "map · TABLE COMPARISON" in output
+    assert "STEP 01 · map · TABLE COMPARISON" in output
     assert "Rows before" in output
     assert "+0" in output
-    assert "map · COLUMN COMPARISON" in output
+    assert "STEP 01 · map · COLUMN COMPARISON" in output
     assert "Changed" in output
     assert "true" in output
-    assert "map │ DONE │ elapsed" in output
+    assert "STEP 01 END · map │ DONE │ elapsed" in output
 
     record = engineer.operation_history[-1]
     comparison = record["comparison"]["tables"]["members"]
+    assert record["step_number"] == 1
     assert record["operation"] == "map"
     assert record["status"] == "completed"
     assert record["targets"] == {
@@ -452,13 +475,13 @@ def test_elapsed_progress_refreshes_one_terminal_line(tmp_path) -> None:
         width=100,
     )
 
-    engineer._start_operation_progress("demo", "running")
+    engineer._start_operation_progress("demo", "running", 7)
     time.sleep(0.15)
     engineer._finish_operation_progress("DONE")
 
     progress_output = output.getvalue()
     assert "\r" in progress_output
-    assert "demo │ DONE │ elapsed" in progress_output
+    assert "STEP 07 END · demo │ DONE │ elapsed" in progress_output
     assert "PROGRESS" not in progress_output
 
 
@@ -471,16 +494,17 @@ def test_failed_method_log_records_unchanged_result(tmp_path, capsys) -> None:
         engineer.sql("UPDATE missing_table SET score = 2")
 
     output = capsys.readouterr().out
-    assert "sql · START" in output
-    assert "sql · AFTER" in output
+    assert "STEP 01 START · sql" in output
+    assert "STEP 01 · sql · AFTER" in output
     assert "features" in output
-    assert "sql · TABLE COMPARISON" in output
+    assert "STEP 01 · sql · TABLE COMPARISON" in output
     assert "+0" in output
-    assert "sql · ERROR" in output
+    assert "STEP 01 · sql · ERROR" in output
     assert "FeatureEngineeringError" in output
-    assert "sql │ ERROR │ elapsed" in output
+    assert "STEP 01 END · sql │ ERROR │ elapsed" in output
     assert "│ elapsed" in output
     record = engineer.operation_history[-1]
+    assert record["step_number"] == 1
     assert record["status"] == "failed"
     assert record["comparison"]["tables"]["features"]["row_count_delta"] == 0
     assert "FeatureEngineeringError" in record["error"]

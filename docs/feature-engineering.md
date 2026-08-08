@@ -41,24 +41,27 @@ Every concrete chain step logs its target scope and lifecycle as compact Rich
 tables by default:
 
 ```text
-map · START
-╭──────────┬──────────────────────────────╮
-│ Database │ data/work/kkbox.duckdb       │
-│ Tables   │ ml_features                  │
-│ Columns  │ score, double_score          │
-╰──────────┴──────────────────────────────╯
+STEP 03 START · map
+╭──────────┬────────────────────────╮
+│ Database │ data/work/kkbox.duckdb │
+│ Tables   │ ml_features            │
+│ Columns  │ score, double_score    │
+╰──────────┴────────────────────────╯
 
-map · TABLE COMPARISON
+STEP 03 · map · TABLE COMPARISON
 ╭─────────────┬──────────┬─────────────────────┬────────┬─────────────────────╮
 │ Table       │ State    │ Rows before → after │ Δ rows │ Cols before → after │
 │ ml_features │ retained │ 650,419 → 650,419   │     +0 │ 34 → 35             │
 ╰─────────────┴──────────┴─────────────────────┴────────┴─────────────────────╯
 
-map │ transform running │ elapsed 00:05
+STEP 03 · map │ transform running │ elapsed 00:01
+STEP 03 END · map │ DONE │ elapsed 00:04
 ```
 
-The elapsed-time line refreshes in place at `progress_interval` cadence, like
-`tqdm`, instead of appending heartbeat lines. `BEFORE` and `AFTER` use separate
+Top-level chain calls increment `STEP` from 1. Nested implementation calls stay
+inside their parent's number, so every `START` has one matching `END`. The
+elapsed-time line refreshes in place every second by default, like `tqdm`,
+instead of appending heartbeat lines. `BEFORE` and `AFTER` use separate
 table-overview and target-column tables. Each target column includes its type,
 NULL count, approximate distinct count, range, and an order-independent content
 fingerprint. Comparison tables report row/schema deltas and profiled-column
@@ -66,14 +69,15 @@ content changes. Failed methods emit the final snapshot, comparison, and a
 compact error table before the progress line ends as `ERROR`.
 
 The same structured values are retained in `engineer.operation_history` for
-programmatic inspection. Each record contains the method name, status, target
-scope, elapsed time, before/after snapshots, comparison, and any error. Returned
-history values are detached copies and cannot mutate the engineer's records.
+programmatic inspection. Each record contains `step_number`, method name,
+status, target scope, elapsed time, before/after snapshots, comparison, and any
+error. Returned history values are detached copies and cannot mutate the
+engineer's records.
 
 For a quieter exploratory run, disable console logs and history with
 `FeatureEngineer(..., log_steps=False)`. Keep lifecycle logs but skip the
-column-level aggregate scans with `profile_columns=False`. Progress refresh
-cadence is configurable with `progress_interval=<seconds>`.
+column-level aggregate scans with `profile_columns=False`. The one-second
+progress refresh cadence can be overridden with `progress_interval=<seconds>`.
 
 ## Temporary database lifetime
 

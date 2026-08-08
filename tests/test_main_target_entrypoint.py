@@ -113,12 +113,14 @@ finally:
     )
 
     assert result.returncode == 0, result.stderr
-    assert "set · START" in result.stdout
-    assert "concat_tables · BEFORE TABLES" in result.stdout
-    assert "concat_tables · TABLE COMPARISON" in result.stdout
-    assert "summary · SUMMARY" in result.stdout
-    assert "table_summary · SUMMARY" in result.stdout
-    assert "│ DONE │ elapsed" in result.stdout
+    assert "STEP 01 START · set" in result.stdout
+    assert "STEP 02 · summary · SUMMARY" in result.stdout
+    for step_number in range(3, 7):
+        assert f"STEP {step_number:02d} START · concat_tables" in result.stdout
+        assert f"STEP {step_number:02d} · concat_tables · TABLE COMPARISON" in result.stdout
+    assert "STEP 07 · summary · SUMMARY" in result.stdout
+    assert "STEP 08 · table_summary · SUMMARY" in result.stdout
+    assert "STEP 08 END · table_summary │ DONE │ elapsed" in result.stdout
     assert hashlib.sha256(raw_db.read_bytes()).hexdigest() == raw_hash
     report = json.loads(
         (tmp_path / "data" / "work" / "main-target-report.json").read_text(encoding="utf-8")

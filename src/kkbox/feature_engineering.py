@@ -33,7 +33,7 @@ class FeatureEngineer(DuckDBTransformer):
         *,
         log_steps: bool = True,
         profile_columns: bool = True,
-        progress_interval: float = 5.0,
+        progress_interval: float = 1.0,
     ) -> None:
         super().__init__(
             db_path,
@@ -175,9 +175,7 @@ class FeatureEngineer(DuckDBTransformer):
                     "single-feature and tables/cols map arguments cannot be mixed"
                 )
             if cols is None or func is None:
-                raise FeatureEngineeringError(
-                    "batch map requires cols and func"
-                )
+                raise FeatureEngineeringError("batch map requires cols and func")
             return self.map_columns(
                 tables="all" if tables is None else tables,
                 cols=cols,
@@ -417,10 +415,7 @@ class FeatureEngineer(DuckDBTransformer):
         table: str,
     ) -> dict[str, str]:
         table_sql = FeatureEngineer._quote_identifier(table)
-        return {
-            row[0]: row[1]
-            for row in connection.execute(f"DESCRIBE {table_sql}").fetchall()
-        }
+        return {row[0]: row[1] for row in connection.execute(f"DESCRIBE {table_sql}").fetchall()}
 
     @staticmethod
     def _require_columns(
@@ -435,9 +430,7 @@ class FeatureEngineer(DuckDBTransformer):
     @staticmethod
     def _validate_null_handling(value: str) -> None:
         if value not in {"default", "special"}:
-            raise FeatureEngineeringError(
-                "null_handling must be either 'default' or 'special'"
-            )
+            raise FeatureEngineeringError("null_handling must be either 'default' or 'special'")
 
     def _require_tables(self, tables: tuple[str, ...], *, require_rows: bool = False) -> None:
         if not self.db_path.is_file():

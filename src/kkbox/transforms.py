@@ -95,7 +95,7 @@ class DuckDBTransformer:
         *,
         log_steps: bool = True,
         profile_columns: bool = True,
-        progress_interval: float = 5.0,
+        progress_interval: float = 1.0,
     ) -> None:
         self.db_path = Path(db_path)
         self._completed_steps: list[str] = []
@@ -109,11 +109,14 @@ class DuckDBTransformer:
         self._console_logging_enabled = True
         self._observation_depth = 0
         self._operation_history: list[dict[str, Any]] = []
+        self._step_number = 0
+        self._active_step_number: int | None = None
         self._console = Console()
         self._progress_lock = threading.RLock()
         self._progress_stop: threading.Event | None = None
         self._progress_thread: threading.Thread | None = None
         self._progress_started: float | None = None
+        self._progress_step_number: int | None = None
         self._progress_operation: str | None = None
         self._progress_status: str | None = None
         self._progress_line_width = 0
@@ -1062,10 +1065,13 @@ class DuckDBTransformer:
         invoke: Callable[[], Any],
     ) -> Any:
         scope = self._operation_scope(operation, arguments)
+        self._step_number += 1
+        step_number = self._step_number
+        self._active_step_number = step_number
         started_at = datetime.now().astimezone().isoformat()
         started = perf_counter()
         self._emit_scope(operation, scope)
-        self._start_operation_progress(operation, "profiling input")
+        self._start_operation_progress(operation, "profiling input", step_number)
         try:
             before = self._capture_operation_snapshot(scope)
             self._emit_snapshot(operation, "BEFORE", before)
@@ -1080,6 +1086,7 @@ class DuckDBTransformer:
                     comparison = self._compare_operation_snapshots(before, after)
                     elapsed = perf_counter() - started
                     record = {
+                        "step_number": step_number,
                         "operation": operation,
                         "status": "failed",
                         "started_at": started_at,
@@ -1104,6 +1111,7 @@ class DuckDBTransformer:
             comparison = self._compare_operation_snapshots(before, after)
             elapsed = perf_counter() - started
             record = {
+                "step_number": step_number,
                 "operation": operation,
                 "status": "completed",
                 "started_at": started_at,
@@ -1120,6 +1128,7 @@ class DuckDBTransformer:
             return result
         finally:
             self._stop_operation_progress()
+            self._active_step_number = None
 
     def _operation_scope(
         self,
@@ -1383,7 +1392,10 @@ class DuckDBTransformer:
         snapshot: Mapping[str, Any],
     ) -> None:
         report = Table(
-            title=Text(f"{operation} · {phase} TABLES", style="bold cyan"),
+            title=Text(
+                self._step_title(operation, f"{phase} TABLES"),
+                style="bold cyan",
+            ),
             box=box.ROUNDED,
             header_style="bold",
             show_lines=False,
@@ -1456,7 +1468,10 @@ class DuckDBTransformer:
         if not target_rows:
             return
         target_report = Table(
-            title=Text(f"{operation} · {phase} TARGET COLUMNS", style="bold cyan"),
+            title=Text(
+                self._step_title(operation, f"{phase} TARGET COLUMNS"),
+                style="bold cyan",
+            ),
             box=box.ROUNDED,
             header_style="bold",
         )
@@ -1480,7 +1495,10 @@ class DuckDBTransformer:
         comparison: Mapping[str, Any],
     ) -> None:
         table_report = Table(
-            title=Text(f"{operation} · TABLE COMPARISON", style="bold cyan"),
+            title=Text(
+                self._step_title(operation, "TABLE COMPARISON"),
+                style="bold cyan",
+            ),
             box=box.ROUNDED,
             header_style="bold",
         )
@@ -1540,7 +1558,10 @@ class DuckDBTransformer:
         if not column_rows:
             return
         column_report = Table(
-            title=Text(f"{operation} · COLUMN COMPARISON", style="bold cyan"),
+            title=Text(
+                self._step_title(operation, "COLUMN COMPARISON"),
+                style="bold cyan",
+            ),
             box=box.ROUNDED,
             header_style="bold",
         )
@@ -1559,7 +1580,7 @@ class DuckDBTransformer:
 
     def _emit_scope(self, operation: str, scope: Mapping[str, Any]) -> None:
         report = Table(
-            title=Text(f"{operation} · START", style="bold cyan"),
+            title=Text(self._step_title(operation, "START"), style="bold green"),
             box=box.ROUNDED,
             show_header=False,
         )
@@ -1578,10 +1599,12 @@ class DuckDBTransformer:
         operation: str,
         summary: Mapping[str, Mapping[str, Any]],
     ) -> None:
+        title = self._step_title(operation, "SUMMARY")
         report = Table(
-            title=Text(f"{operation} · SUMMARY", style="bold cyan"),
+            title=Text(title, style="bold cyan"),
             box=box.ROUNDED,
             header_style="bold",
+            min_width=min(self._console.width, cell_len(title) + 4),
         )
         report.add_column("Table", overflow="fold")
         report.add_column("Rows", justify="right")
@@ -1596,7 +1619,7 @@ class DuckDBTransformer:
 
     def _emit_error(self, operation: str, error: Exception) -> None:
         report = Table(
-            title=Text(f"{operation} · ERROR", style="bold red"),
+            title=Text(self._step_title(operation, "ERROR"), style="bold red"),
             box=box.ROUNDED,
             show_header=False,
         )
@@ -1606,12 +1629,18 @@ class DuckDBTransformer:
         report.add_row("Message", self._first_line(error))
         self._emit_renderable(report)
 
-    def _start_operation_progress(self, operation: str, status: str) -> None:
+    def _start_operation_progress(
+        self,
+        operation: str,
+        status: str,
+        step_number: int,
+    ) -> None:
         if not self._log_steps or not self._console_logging_enabled:
             return
         stop = threading.Event()
         self._progress_stop = stop
         self._progress_started = perf_counter()
+        self._progress_step_number = step_number
         self._progress_operation = operation
         self._progress_status = status
 
@@ -1621,7 +1650,7 @@ class DuckDBTransformer:
 
         progress_thread = threading.Thread(
             target=refresh_progress,
-            name=f"kkbox-{operation}-progress",
+            name=f"kkbox-step-{step_number}-{operation}-progress",
             daemon=True,
         )
         self._progress_thread = progress_thread
@@ -1690,6 +1719,16 @@ class DuckDBTransformer:
         self._console_logging_enabled = False
         self._stop_operation_progress()
 
+    def _step_title(self, operation: str, phase: str) -> str:
+        prefix = self._step_prefix(self._active_step_number)
+        if phase in {"START", "END"}:
+            return f"{prefix} {phase} · {operation}"
+        return f"{prefix} · {operation} · {phase}"
+
+    @staticmethod
+    def _step_prefix(step_number: int | None) -> str:
+        return "STEP --" if step_number is None else f"STEP {step_number:02d}"
+
     def _own_temp_database(self, db_path: Path) -> None:
         self._owned_temp_paths.add(db_path)
         if not self._temp_finalizer.alive:
@@ -1712,8 +1751,11 @@ class DuckDBTransformer:
         if self._progress_started is None:
             return
         elapsed = perf_counter() - self._progress_started
+        step_prefix = self._step_prefix(self._progress_step_number)
+        if final:
+            step_prefix = f"{step_prefix} END"
         line = (
-            f"{self._progress_operation} │ {self._progress_status} "
+            f"{step_prefix} · {self._progress_operation} │ {self._progress_status} "
             f"│ elapsed {self._format_elapsed(elapsed)}"
         )
         width = cell_len(line)
@@ -1732,6 +1774,7 @@ class DuckDBTransformer:
         self._progress_stop = None
         self._progress_thread = None
         self._progress_started = None
+        self._progress_step_number = None
         self._progress_operation = None
         self._progress_status = None
         self._progress_line_width = 0
