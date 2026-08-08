@@ -1170,3 +1170,19 @@ blockers record the commit and verification that resolved them.
   approximate unique count, and dtype in the same row.
 - Verification: `tests/test_database_transforms.py:409` asserts baseline range `2 → 10`, current
   range `20 → 100`, NULL percentages, and content change across summary checkpoints.
+
+## KKBOX-AUD-076 — Observability documentation omitted emitted comparison metrics
+
+- Severity: Low
+- Status: resolved
+- Evidence: after the metric-column rendering change, `docs/feature-engineering.md:51` showed only
+  `Table`, `Rows`, and `Columns`, while `src/kkbox/transforms.py:1499` also emitted `State` and
+  `Schema`. The prose also retained the longer pre-change summary title.
+- Risk: researchers could build log parsers or terminal expectations from a table contract that did
+  not match runtime output.
+- Reproduction: compare the documented `map()` example with a real transform and a summary after
+  its first baseline checkpoint.
+- Resolution: the example now includes every emitted table metric, and summary wording uses
+  `BASELINE (Sxx) ↔ CURRENT`, where `Sxx` identifies the baseline STEP.
+- Verification: the dedicated migration reviewer identified the drift; the corrected documentation
+  was rechecked against the renderer and focused entrypoint output.

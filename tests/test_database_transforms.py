@@ -406,6 +406,26 @@ def test_default_progress_interval_is_one_second(tmp_path) -> None:
     assert engineer._progress_interval == 1.0
 
 
+def test_metric_transition_uses_delta_arrow_and_omits_string_range(tmp_path) -> None:
+    engineer = FeatureEngineer(tmp_path / "missing.duckdb")
+
+    assert engineer._format_metric_transition("before", "after", "+3") == (
+        "before ――(Δ +3)――→ after"
+    )
+    assert engineer._format_numeric_transition(
+        10,
+        13,
+        3,
+        fallback_delta="changed",
+    ) == "10 ――(Δ +3)――→ 13"
+    assert engineer._format_profile_range(
+        {"exists": True, "type": "VARCHAR", "min": "alpha", "max": "omega"}
+    ) is None
+    assert engineer._format_profile_range(
+        {"exists": True, "type": "INTEGER", "min": "2", "max": "10"}
+    ) == "2 → 10"
+
+
 def test_summary_compares_chain_baseline_to_current_column_quality(
     tmp_path,
     capsys,
@@ -434,9 +454,12 @@ def test_summary_compares_chain_baseline_to_current_column_quality(
     engineer.summary()
 
     current_output = capsys.readouterr().out
-    assert "SUMMARY · CHAIN BASELINE ↔ CURRENT · TABLES" in current_output
-    assert "SUMMARY · CHAIN BASELINE ↔ CURRENT · COLUMNS" in current_output
-    assert "CHAIN BASELINE" in current_output
+    assert "STEP 03 · summary · BASELINE (S01) ↔ CURRENT · TABLES" in current_output
+    assert "STEP 03 · summary · BASELINE (S01) ↔ CURRENT · COLUMNS · QUALITY" in current_output
+    assert (
+        "STEP 03 · summary · BASELINE (S01) ↔ CURRENT · COLUMNS · DISTRIBUTION"
+        in current_output
+    )
     assert "CURRENT" in current_output
     assert "20" in current_output
     assert "100" in current_output
@@ -500,20 +523,25 @@ def test_method_log_profiles_target_column_and_compares_result(
     assert "members" in output
     assert "gender" in output
     assert "STEP 01 · map · BEFORE ↔ AFTER · TABLES" in output
-    assert "STEP 01 · map · BEFORE ↔ AFTER · COLUMNS" in output
+    assert "STEP 01 · map · BEFORE ↔ AFTER · COLUMNS · QUALITY" in output
+    assert "STEP 01 · map · BEFORE ↔ AFTER · COLUMNS · DISTRIBUTION" in output
     assert "BEFORE" in output
     assert "AFTER" in output
+    assert "Rows" in output
+    assert "Columns" in output
+    assert "Type" in output
+    assert "Nullity" in output
+    assert "Range" in output
+    assert "――(Δ" in output
     assert "Approx" in output
     assert "unique" in output
     assert "VARCHAR" in output
     assert "BIGINT" in output
-    assert "Nulls: 1" in output
     assert "50.00%" in output
-    assert "Range: male" in output
+    assert "male" not in output
     assert "+0" in output
     assert "Content" in output
     assert "changed" in output
-    assert "true" in output
     assert "STEP 01 END · map │ DONE │ elapsed" in output
 
     record = engineer.operation_history[-1]
@@ -533,6 +561,10 @@ def test_method_log_profiles_target_column_and_compares_result(
     }
     assert comparison["target_columns"]["gender"]["null_percentage_before"] == 50.0
     assert comparison["target_columns"]["gender"]["null_percentage_after"] == 0.0
+    assert comparison["target_columns"]["gender"]["min_before"] is None
+    assert comparison["target_columns"]["gender"]["max_before"] is None
+    assert comparison["target_columns"]["gender"]["min_after"] == "-1"
+    assert comparison["target_columns"]["gender"]["max_after"] == "0"
     assert comparison["target_columns"]["gender"]["content_changed"] is True
 
 

@@ -1173,9 +1173,7 @@ class DuckDBTransformer:
                             before,
                             after,
                             comparison,
-                            phase="SUMMARY · CHAIN BASELINE ↔ CURRENT",
-                            before_label=self._summary_baseline_label(),
-                            after_label="CURRENT",
+                            phase=f"{self._summary_baseline_label()} ↔ CURRENT",
                         )
             else:
                 self._emit_comparison(
@@ -1305,12 +1303,19 @@ class DuckDBTransformer:
         if self._profile_columns:
             for column in existing_targets:
                 column_sql = self._quote_identifier(column)
+                column_type = schema[column]
+                if self._is_string_type(column_type):
+                    minimum = "NULL::VARCHAR"
+                    maximum = "NULL::VARCHAR"
+                else:
+                    minimum = f"CAST(min({column_sql}) AS VARCHAR)"
+                    maximum = f"CAST(max({column_sql}) AS VARCHAR)"
                 expressions.extend(
                     (
                         f"count(*) FILTER (WHERE {column_sql} IS NULL)",
                         f"approx_count_distinct({column_sql})",
-                        f"CAST(min({column_sql}) AS VARCHAR)",
-                        f"CAST(max({column_sql}) AS VARCHAR)",
+                        minimum,
+                        maximum,
                         f"bit_xor(hash({column_sql}))",
                         f"sum(hash({column_sql})::HUGEINT)",
                     )
@@ -1386,8 +1391,8 @@ class DuckDBTransformer:
 
     def _summary_baseline_label(self) -> str:
         if self._chain_summary_baseline_step is None:
-            return "CHAIN BASELINE"
-        return f"CHAIN BASELINE (STEP {self._chain_summary_baseline_step:02d})"
+            return "BASELINE"
+        return f"BASELINE (S{self._chain_summary_baseline_step:02d})"
 
     @staticmethod
     def _compare_operation_snapshots(
@@ -1483,8 +1488,6 @@ class DuckDBTransformer:
         comparison: Mapping[str, Any],
         *,
         phase: str = "BEFORE ↔ AFTER",
-        before_label: str = "BEFORE",
-        after_label: str = "AFTER",
     ) -> None:
         title = self._step_title(operation, f"{phase} · TABLES")
         table_report = Table(
@@ -1494,45 +1497,66 @@ class DuckDBTransformer:
             min_width=min(self._console.width, cell_len(title) + 4),
         )
         table_report.add_column("Table", overflow="fold")
-        table_report.add_column("State")
-        table_report.add_column(before_label, overflow="fold")
-        table_report.add_column(after_label, overflow="fold")
-        table_report.add_column("Δ rows", justify="right")
-        table_report.add_column("Schema changes", overflow="fold")
+        table_report.add_column("State", overflow="fold")
+        table_report.add_column("Rows", overflow="fold")
+        table_report.add_column("Columns", overflow="fold")
+        table_report.add_column("Schema", overflow="fold")
 
         before_tables = before.get("tables", {})
         after_tables = after.get("tables", {})
-        column_rows: list[tuple[str, str, str, str, str, str]] = []
+        column_rows: list[tuple[str, str, str, str, str, str, str, str]] = []
         if not comparison.get("tables"):
             table_report.add_row(
                 "database",
-                "snapshot unavailable",
-                self._format_snapshot_status(before),
-                self._format_snapshot_status(after),
+                self._format_metric_transition(
+                    self._format_snapshot_status(before),
+                    self._format_snapshot_status(after),
+                    "unavailable",
+                ),
+                "—",
                 "—",
                 "—",
             )
         for table, values in comparison.get("tables", {}).items():
             old_table = before_tables.get(table, {"exists": False})
             new_table = after_tables.get(table, {"exists": False})
-            if values["state"] != "retained":
-                table_report.add_row(
-                    table,
-                    str(values["state"]),
-                    self._format_table_profile(old_table),
-                    self._format_table_profile(new_table),
-                    "—",
-                    "—",
-                )
-            else:
-                table_report.add_row(
-                    table,
-                    "retained",
-                    self._format_table_profile(old_table),
-                    self._format_table_profile(new_table),
-                    self._format_log_delta(values["row_count_delta"]),
-                    self._format_schema_changes(values),
-                )
+            state = str(values["state"])
+            row_delta = values.get("row_count_delta") if state == "retained" else None
+            column_delta = (
+                values.get("column_count_after") - values.get("column_count_before")
+                if state == "retained"
+                and isinstance(values.get("column_count_before"), int)
+                and isinstance(values.get("column_count_after"), int)
+                else None
+            )
+            schema_delta = self._format_schema_changes(values) if state == "retained" else state
+            if schema_delta == "—":
+                schema_delta = "none"
+            table_report.add_row(
+                table,
+                self._format_metric_transition(
+                    self._profile_state(old_table),
+                    self._profile_state(new_table),
+                    state,
+                ),
+                self._format_numeric_transition(
+                    old_table.get("row_count"),
+                    new_table.get("row_count"),
+                    row_delta,
+                    fallback_delta=state,
+                ),
+                self._format_numeric_transition(
+                    old_table.get("column_count"),
+                    new_table.get("column_count"),
+                    column_delta,
+                    fallback_delta=state,
+                ),
+                self._format_metric_transition(
+                    self._schema_state(old_table),
+                    self._schema_state(new_table),
+                    schema_delta,
+                ),
+            )
 
             old_profiles = old_table.get("target_columns", {})
             new_profiles = new_table.get("target_columns", {})
@@ -1545,43 +1569,68 @@ class DuckDBTransformer:
                         )
                     },
                 )
-                if column_values["state"] != "retained":
-                    changed_text = "—"
-                else:
-                    changed = column_values["content_changed"]
-                    changed_text = "unknown" if changed is None else str(changed).lower()
+                column_state = str(column_values["state"])
+                old_profile = old_profiles.get(column)
+                new_profile = new_profiles.get(column)
                 column_rows.append(
                     (
                         table,
                         column,
-                        str(column_values["state"]),
-                        self._format_column_profile(old_profiles.get(column)),
-                        self._format_column_profile(new_profiles.get(column)),
-                        changed_text,
+                        self._format_metric_transition(
+                            self._profile_state(old_profile),
+                            self._profile_state(new_profile),
+                            column_state,
+                        ),
+                        self._format_type_transition(old_profile, new_profile, column_state),
+                        self._format_nullity_transition(old_profile, new_profile, column_state),
+                        self._format_unique_transition(old_profile, new_profile, column_state),
+                        self._format_range_transition(old_profile, new_profile, column_state),
+                        self._format_content_transition(column_values, column_state),
                     )
                 )
         self._emit_renderable(table_report)
         if not column_rows:
             return
-        column_title = self._step_title(operation, f"{phase} · COLUMNS")
-        column_report = Table(
-            title=Text(column_title, style="bold cyan"),
+        quality_title = self._step_title(operation, f"{phase} · COLUMNS · QUALITY")
+        quality_report = Table(
+            title=Text(quality_title, style="bold cyan"),
             box=box.ROUNDED,
             header_style="bold",
-            min_width=min(self._console.width, cell_len(column_title) + 4),
+            min_width=min(self._console.width, cell_len(quality_title) + 4),
         )
         for heading in (
             "Table",
             "Column",
             "State",
-            before_label,
-            after_label,
-            "Content changed",
+            "Type",
+            "Nullity",
         ):
-            column_report.add_column(heading, overflow="fold")
+            quality_report.add_column(heading, overflow="fold")
         for row in column_rows:
-            column_report.add_row(*row)
-        self._emit_renderable(column_report)
+            quality_report.add_row(*row[:5])
+        self._emit_renderable(quality_report)
+
+        distribution_title = self._step_title(
+            operation,
+            f"{phase} · COLUMNS · DISTRIBUTION",
+        )
+        distribution_report = Table(
+            title=Text(distribution_title, style="bold cyan"),
+            box=box.ROUNDED,
+            header_style="bold",
+            min_width=min(self._console.width, cell_len(distribution_title) + 4),
+        )
+        for heading in (
+            "Table",
+            "Column",
+            "Approx unique",
+            "Range",
+            "Content",
+        ):
+            distribution_report.add_column(heading, overflow="fold")
+        for row in column_rows:
+            distribution_report.add_row(row[0], row[1], *row[5:])
+        self._emit_renderable(distribution_report)
 
     def _emit_scope(self, operation: str, scope: Mapping[str, Any]) -> None:
         report = Table(
@@ -1644,7 +1693,7 @@ class DuckDBTransformer:
                     self._format_log_value(profile.get("null_count")),
                     self._format_percentage(profile.get("null_percentage")),
                     self._format_log_value(profile.get("approx_unique")),
-                    self._format_log_pair(profile.get("min"), profile.get("max")),
+                    self._format_profile_range(profile) or "—",
                 )
         self._emit_renderable(report)
 
@@ -1851,41 +1900,139 @@ class DuckDBTransformer:
             return "—"
         return f"{float(value):.2f}%"
 
+    @staticmethod
+    def _is_string_type(type_name: Any) -> bool:
+        normalized = str(type_name or "").strip().upper()
+        return normalized.startswith(("VARCHAR", "CHAR", "TEXT", "STRING"))
+
+    @staticmethod
+    def _profile_state(values: Mapping[str, Any] | None) -> str:
+        return "ready" if values and values.get("exists") else "missing"
+
     @classmethod
-    def _format_table_profile(cls, values: Mapping[str, Any] | None) -> str:
-        if not values or not values.get("exists"):
-            return "—"
-        return "\n".join(
-            (
-                f"Rows: {cls._format_log_value(values.get('row_count'))}",
-                f"Columns: {cls._format_log_value(values.get('column_count'))}",
-            )
+    def _schema_state(cls, values: Mapping[str, Any] | None) -> str:
+        return "profiled" if cls._profile_state(values) == "ready" else "missing"
+
+    @classmethod
+    def _format_metric_transition(cls, before: Any, after: Any, delta: Any) -> str:
+        return (
+            f"{cls._format_log_value(before)} "
+            f"――(Δ {cls._format_log_value(delta)})――→ "
+            f"{cls._format_log_value(after)}"
         )
 
     @classmethod
-    def _format_column_profile(cls, profile: Mapping[str, Any] | None) -> str:
-        if not profile or not profile.get("exists"):
+    def _format_numeric_transition(
+        cls,
+        before: Any,
+        after: Any,
+        delta: Any,
+        *,
+        fallback_delta: str,
+    ) -> str:
+        if before is None and after is None:
             return "—"
-        null_count = cls._format_log_value(profile.get("null_count"))
-        null_percentage = cls._format_percentage(profile.get("null_percentage"))
-        nullity = (
-            "—"
-            if profile.get("null_count") is None
-            else f"{null_count} ({null_percentage})"
-        )
-        value_range = (
-            "—"
-            if profile.get("min") is None and profile.get("max") is None
-            else cls._format_log_pair(profile.get("min"), profile.get("max"))
-        )
-        return "\n".join(
-            (
-                f"Type: {cls._format_log_value(profile.get('type'))}",
-                f"Nulls: {nullity}",
-                f"Approx unique: {cls._format_log_value(profile.get('approx_unique'))}",
-                f"Range: {value_range}",
+        delta_text = cls._format_log_delta(delta) if delta is not None else fallback_delta
+        return cls._format_metric_transition(before, after, delta_text)
+
+    @classmethod
+    def _format_type_transition(
+        cls,
+        before: Mapping[str, Any] | None,
+        after: Mapping[str, Any] | None,
+        state: str,
+    ) -> str:
+        old_type = before.get("type") if before else None
+        new_type = after.get("type") if after else None
+        delta = state if state != "retained" else "same" if old_type == new_type else "changed"
+        return cls._format_metric_transition(old_type, new_type, delta)
+
+    @classmethod
+    def _format_nullity_transition(
+        cls,
+        before: Mapping[str, Any] | None,
+        after: Mapping[str, Any] | None,
+        state: str,
+    ) -> str:
+        old_count = before.get("null_count") if before else None
+        new_count = after.get("null_count") if after else None
+        old_percentage = before.get("null_percentage") if before else None
+        new_percentage = after.get("null_percentage") if after else None
+        if old_count is None and new_count is None:
+            return "—"
+        old_value = cls._format_nullity_value(old_count, old_percentage)
+        new_value = cls._format_nullity_value(new_count, new_percentage)
+        if state == "retained" and isinstance(old_count, int) and isinstance(new_count, int):
+            count_delta = cls._format_log_delta(new_count - old_count)
+            percentage_delta = (
+                f"{float(new_percentage) - float(old_percentage):+.2f} pp"
+                if old_percentage is not None and new_percentage is not None
+                else "—"
             )
+            delta = f"{count_delta}; {percentage_delta}"
+        else:
+            delta = state
+        return cls._format_metric_transition(old_value, new_value, delta)
+
+    @classmethod
+    def _format_unique_transition(
+        cls,
+        before: Mapping[str, Any] | None,
+        after: Mapping[str, Any] | None,
+        state: str,
+    ) -> str:
+        old_value = before.get("approx_unique") if before else None
+        new_value = after.get("approx_unique") if after else None
+        delta = (
+            new_value - old_value
+            if state == "retained" and isinstance(old_value, int) and isinstance(new_value, int)
+            else None
         )
+        return cls._format_numeric_transition(
+            old_value,
+            new_value,
+            delta,
+            fallback_delta=state,
+        )
+
+    @classmethod
+    def _format_range_transition(
+        cls,
+        before: Mapping[str, Any] | None,
+        after: Mapping[str, Any] | None,
+        state: str,
+    ) -> str:
+        old_value = cls._format_profile_range(before)
+        new_value = cls._format_profile_range(after)
+        if old_value is None and new_value is None:
+            return "—"
+        delta = state if state != "retained" else "same" if old_value == new_value else "changed"
+        return cls._format_metric_transition(old_value, new_value, delta)
+
+    @classmethod
+    def _format_content_transition(cls, values: Mapping[str, Any], state: str) -> str:
+        changed = values.get("content_changed")
+        if state != "retained" or changed is None:
+            return "—"
+        delta = "changed" if changed else "same"
+        return cls._format_metric_transition("profiled", "profiled", delta)
+
+    @classmethod
+    def _format_nullity_value(cls, count: Any, percentage: Any) -> str:
+        if count is None:
+            return "—"
+        return f"{cls._format_log_value(count)} ({cls._format_percentage(percentage)})"
+
+    @classmethod
+    def _format_profile_range(cls, profile: Mapping[str, Any] | None) -> str | None:
+        if (
+            not profile
+            or not profile.get("exists")
+            or cls._is_string_type(profile.get("type"))
+            or (profile.get("min") is None and profile.get("max") is None)
+        ):
+            return None
+        return cls._format_log_pair(profile.get("min"), profile.get("max"))
 
     @classmethod
     def _format_snapshot_status(cls, snapshot: Mapping[str, Any]) -> str:
@@ -1893,7 +2040,7 @@ class DuckDBTransformer:
             return f"Error: {snapshot['error']}"
         if not snapshot.get("database_exists"):
             return f"Missing: {snapshot.get('database', 'database')}"
-        return "—"
+        return "ready"
 
     @staticmethod
     def _first_line(value: Any) -> str:

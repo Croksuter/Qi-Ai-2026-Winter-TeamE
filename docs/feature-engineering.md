@@ -49,19 +49,23 @@ STEP 03 START · map
 ╰──────────┴────────────────────────╯
 
 STEP 03 · map · BEFORE ↔ AFTER · TABLES
-╭─────────────┬──────────┬──────────────────────┬──────────────────────┬────────╮
-│ Table       │ State    │ BEFORE               │ AFTER                │ Δ rows │
-│ ml_features │ retained │ Rows: 650,419        │ Rows: 650,419        │     +0 │
-│             │          │ Columns: 34          │ Columns: 35          │        │
-╰─────────────┴──────────┴──────────────────────┴──────────────────────┴────────╯
+╭─────────────┬──────────────────────────┬────────────────────────────┬────────────────────────┬──────────────────────────╮
+│ Table       │ State                    │ Rows                       │ Columns                │ Schema                   │
+│ ml_features │ ready ――(Δ retained)――→  │ 650,419 ――(Δ +0)――→ 650,419 │ 34 ――(Δ +1)――→ 35      │ profiled ――(Δ + feature) │
+│             │ ready                    │                            │                        │ ――→ profiled             │
+╰─────────────┴──────────────────────────┴────────────────────────────┴────────────────────────┴──────────────────────────╯
 
-STEP 03 · map · BEFORE ↔ AFTER · COLUMNS
-╭─────────────┬──────────────┬──────────┬──────────────────┬──────────────────╮
-│ Table       │ Column       │ State    │ BEFORE           │ AFTER            │
-│ ml_features │ double_score │ retained │ Type: BIGINT     │ Type: BIGINT      │
-│             │              │          │ Nulls: 4 (0.00%) │ Nulls: 0 (0.00%) │
-│             │              │          │ Range: 0 → 10    │ Range: 0 → 20     │
-╰─────────────┴──────────────┴──────────┴──────────────────┴──────────────────╯
+STEP 03 · map · BEFORE ↔ AFTER · COLUMNS · QUALITY
+╭─────────────┬──────────────┬───────────────────────────────────────────────╮
+│ Table       │ Column       │ Nullity                                       │
+│ ml_features │ double_score │ 4 (0.00%) ――(Δ -4; -0.00 pp)――→ 0 (0.00%)     │
+╰─────────────┴──────────────┴───────────────────────────────────────────────╯
+
+STEP 03 · map · BEFORE ↔ AFTER · COLUMNS · DISTRIBUTION
+╭─────────────┬──────────────┬───────────────────────────────────────────────╮
+│ Table       │ Column       │ Range                                         │
+│ ml_features │ double_score │ 0 → 10 ――(Δ changed)――→ 0 → 20                 │
+╰─────────────┴──────────────┴───────────────────────────────────────────────╯
 
 STEP 03 · map │ transform running │ elapsed 00:01
 STEP 03 END · map │ DONE │ elapsed 00:04
@@ -70,17 +74,22 @@ STEP 03 END · map │ DONE │ elapsed 00:04
 Top-level chain calls increment `STEP` from 1. Nested implementation calls stay
 inside their parent's number, so every `START` has one matching `END`. The
 elapsed-time line refreshes in place every second by default, like `tqdm`,
-instead of appending heartbeat lines. A transform emits one table-level and one
-column-level comparison with `BEFORE` and `AFTER` arranged side by side. Column
-profiles include type, exact NULL count and percentage, approximate distinct
-count, type-correct minimum/maximum range, and an order-independent content
-fingerprint. Failed methods use the same comparison layout before the compact
-error table and final `ERROR` progress line.
+instead of appending heartbeat lines. Comparison tables allocate one column per
+metric. Every comparable cell uses
+`before ――(Δ delta)――→ after`; table metrics include state, rows, columns, and
+schema. Column metrics are split into compact `QUALITY` and `DISTRIBUTION`
+tables for narrow terminals and include state, type, exact NULL count and
+percentage, approximate distinct count, type-correct minimum/maximum range, and
+an order-independent content fingerprint. String columns omit range aggregation
+and display `—` because lexical endpoints are not useful feature-quality bounds.
+Failed methods use the same comparison layout before the compact error table and
+final `ERROR` progress line.
 
 `summary()` and `table_summary()` do not compare their own identical input and
 output. The first summary checkpoint establishes the chain baseline and prints a
 single column-quality table. Later summary checkpoints compare that baseline
-with the current database using `CHAIN BASELINE ↔ CURRENT`. Put the first
+with the current database using `BASELINE (Sxx) ↔ CURRENT`, where `Sxx` is the
+baseline STEP number. Put the first
 `summary()` immediately after `set()` when the baseline must represent the start
 of the working chain. Baseline creation profiles every table even when the first
 checkpoint is a selected `table_summary()`; its displayed current summary stays
