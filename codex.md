@@ -2,18 +2,25 @@
 
 ## Canonical execution
 
-Use only the package CLI for raw conversion and pipeline mutation.
+There is no command-line wrapper. Drive raw conversion and pipeline mutation through the
+package's Python API only.
 
-```bash
-uv run kkbox raw inventory
-uv run kkbox raw convert
-uv run kkbox raw verify
-uv run kkbox pipeline run --clean
-uv run kkbox pipeline verify
+```python
+from kkbox import pipeline, raw
+from kkbox.config import PipelineConfig, RawConfig
+
+raw_config = RawConfig.load()
+raw.inventory(raw_config)
+raw.convert_many(raw_config, dataset=None)
+raw.verify(raw_config)
+
+config = PipelineConfig.load()
+pipeline.run_pipeline(config, clean=True)
+pipeline.verify_pipeline(config)
 ```
 
-`src/main.py` and `src/feature-engineer-for-ml.py` are import-only legacy transform libraries.
-Their direct script entrypoints are disabled.
+`kkbox._legacy` holds frozen transform implementations. Import them through `kkbox.pipeline`
+or `FeatureEngineer.apply`; their direct script entrypoints are disabled.
 
 ## Data ownership
 
@@ -37,4 +44,4 @@ passes and the user explicitly confirms deletion.
 5. `configs/pipeline.toml`
 
 Historical counts and manual execution snippets in older research notes are not runtime contracts.
-The CLI, configs, manifests, and `AUDIT.md` are authoritative.
+The Python API, configs, manifests, and `AUDIT.md` are authoritative.

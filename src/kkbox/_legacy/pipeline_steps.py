@@ -22,7 +22,7 @@ KKBox 데이터 전처리 파이프라인
 if __name__ == "__main__":
     raise SystemExit(
         "Direct execution of src/main.py is disabled. "
-        "Use `uv run kkbox pipeline run ...`; this module only supplies legacy transforms."
+        "Call kkbox.pipeline.run_pipeline(...); this module only supplies legacy transforms."
     )
 
 import os

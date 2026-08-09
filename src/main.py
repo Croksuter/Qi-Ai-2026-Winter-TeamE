@@ -1,10 +1,17 @@
-"""Executable composition root for KKBox ML feature engineering."""
+"""Composition root for KKBox ML feature engineering.
+
+Import and call :func:`build_ml_features`; there is no command-line wrapper.
+
+    from main import build_ml_features_from_config
+
+    engineer = build_ml_features_from_config(emit_summary=True)
+    print(engineer.completed_steps)
+"""
 
 from __future__ import annotations
 
-import argparse
-from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from kkbox import FeatureEngineer
 from kkbox._legacy import feature_steps
@@ -97,57 +104,11 @@ def build_ml_features(
     return engineer
 
 
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, help="pipeline TOML path")
-    parser.add_argument(
-        "--temp-db",
-        type=Path,
-        help="copy the configured work DB and continue the chain on that copy",
-    )
-    parser.add_argument(
-        "--overwrite-temp",
-        action="store_true",
-        help="replace an existing --temp-db destination",
-    )
-    parser.add_argument(
-        "--no-preserve-order",
-        action="store_true",
-        help="disable DuckDB's preserve_insertion_order setting",
-    )
-    parser.add_argument(
-        "--no-summary",
-        action="store_true",
-        help="suppress relation summaries before and after feature construction",
-    )
-    parser.add_argument(
-        "--output",
-        type=Path,
-        help=(
-            "optional Parquet output path; this direct export does not update "
-            "pipeline stage manifests"
-        ),
-    )
-    return parser
+def build_ml_features_from_config(
+    config_path: str | Path | None = None,
+    **options: Any,
+) -> FeatureEngineer:
+    """Build features against the work database named by a pipeline TOML."""
 
-
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = _parser()
-    args = parser.parse_args(argv)
-    if args.overwrite_temp and args.temp_db is None:
-        parser.error("--overwrite-temp requires --temp-db")
-    config = PipelineConfig.load(args.config)
-    engineer = build_ml_features(
-        config.work_db,
-        temp_db_path=args.temp_db,
-        preserve_order=not args.no_preserve_order,
-        overwrite_temp=args.overwrite_temp,
-        emit_summary=not args.no_summary,
-        output_path=args.output,
-    )
-    print("feature steps completed: " + ", ".join(engineer.completed_steps))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+    config = PipelineConfig.load(None if config_path is None else Path(config_path))
+    return build_ml_features(config.work_db, **options)

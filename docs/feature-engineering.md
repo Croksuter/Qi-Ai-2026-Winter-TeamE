@@ -287,7 +287,7 @@ on the shell's current directory.
 This target entrypoint prepares merged, common-user relational tables for
 experimentation. It does not replace the canonical pipeline's churn-transition
 filtering, transaction-sequence stages, feature manifest, or final verification
-gate. Use `uv run kkbox pipeline run` for canonical model input production.
+gate. Call `kkbox.pipeline.run_pipeline(config)` for canonical model input production.
 
 ## Migrated feature entrypoint
 
@@ -325,7 +325,8 @@ It reads the configured work database and builds and validates `ml_features`
 without exporting by default. `--output` enables an explicit manual or
 experimental Parquet export, but this direct path does not update the pipeline
 stage manifest. Produce the canonical `data/processed/ml_features.parquet` with
-`uv run kkbox pipeline run --from features --to features` instead. The work
+`kkbox.pipeline.run_pipeline(config, from_stage="features", to_stage="features")`
+instead. The work
 database must already contain the merge and transaction-sequence tables; raw
 ingest, merge, filters, and sequence construction remain owned by the pipeline
 runner.

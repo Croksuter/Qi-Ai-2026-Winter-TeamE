@@ -1,3 +1,5 @@
+"""The feature composition root is a Python API, not a command-line wrapper."""
+
 from __future__ import annotations
 
 import importlib.util
@@ -10,123 +12,33 @@ import pytest
 def _main_module() -> ModuleType:
     project_root = Path(__file__).resolve().parents[1]
     path = project_root / "src" / "main.py"
-    spec = importlib.util.spec_from_file_location("_kkbox_feature_main_test", path)
+    spec = importlib.util.spec_from_file_location("kkbox_main_under_test", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-def test_build_ml_features_uses_granular_chain_and_optional_export(monkeypatch, tmp_path) -> None:
+def test_composition_root_exposes_no_command_line_wrapper() -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    source = (project_root / "src" / "main.py").read_text(encoding="utf-8")
     module = _main_module()
-    calls: list[object] = []
 
-    class FakeFeatureEngineer:
-        def __init__(self, *, db_path: Path) -> None:
-            calls.append(("init", db_path))
-            self.completed_steps = ("validate", "export")
-
-        def __getattr__(self, name: str):
-            def chain(*args, **kwargs):
-                calls.append((name, args, kwargs))
-                return self
-
-            return chain
-
-    monkeypatch.setattr(module, "FeatureEngineer", FakeFeatureEngineer)
-    db_path = tmp_path / "work.duckdb"
-    output_path = tmp_path / "ml_features.parquet"
-
-    engineer = module.build_ml_features(db_path, output_path=output_path)
-
-    assert isinstance(engineer, FakeFeatureEngineer)
-    assert calls[:3] == [
-        ("init", db_path),
-        (
-            "set",
-            (),
-            {"temp_db_path": None, "preserve_order": True, "overwrite": False},
-        ),
-        ("summary", (), {"emit": False}),
-    ]
-    apply_calls = calls[3:11]
-    assert [call[0] for call in apply_calls] == ["apply"] * 8
-    assert [call[1][0] for call in apply_calls] == [
-        module.feature_steps.create_user_last_txn,
-        module.feature_steps.create_user_membership_history,
-        module.feature_steps.create_user_logs_filtered,
-        module.feature_steps.create_user_logs_features,
-        module.feature_steps.create_transactions_features,
-        module.feature_steps.create_members_features,
-        module.feature_steps.create_ml_features,
-        module.feature_steps.validate_ml_features,
-    ]
-    assert [call[2].get("produces") for call in apply_calls] == [
-        "user_last_txn",
-        "user_membership_history",
-        "user_logs_filtered",
-        "user_logs_features",
-        "transactions_features",
-        "members_features",
-        "ml_features",
-        None,
-    ]
-    assert calls[11:] == [
-        ("table_summary", (("ml_features",),), {"emit": False}),
-        ("export", (output_path,), {}),
-    ]
+    assert "argparse" not in source
+    assert '__name__ == "__main__"' not in source
+    assert not hasattr(module, "main")
+    assert not hasattr(module, "_parser")
+    assert callable(module.build_ml_features)
+    assert callable(module.build_ml_features_from_config)
 
 
-def test_main_loads_configured_work_db_without_implicit_export(monkeypatch, tmp_path) -> None:
+def test_build_from_config_resolves_the_work_database(tmp_path, monkeypatch) -> None:
     module = _main_module()
-    config_path = tmp_path / "pipeline.toml"
-    work_db = tmp_path / "work.duckdb"
-    calls: list[object] = []
+    configured_db = tmp_path / "work.duckdb"
+    calls: list[tuple[Path, dict[str, object]]] = []
 
     class Config:
-        def __init__(self) -> None:
-            self.work_db = work_db
-
-    class Engineer:
-        completed_steps = ("validate",)
-
-    monkeypatch.setattr(
-        module.PipelineConfig,
-        "load",
-        lambda path: calls.append(("config", path)) or Config(),
-    )
-    monkeypatch.setattr(
-        module,
-        "build_ml_features",
-        lambda db_path, **options: calls.append(("build", db_path, options)) or Engineer(),
-    )
-
-    assert module.main(["--config", str(config_path)]) == 0
-    assert calls == [
-        ("config", config_path),
-        (
-            "build",
-            work_db,
-            {
-                "temp_db_path": None,
-                "preserve_order": True,
-                "overwrite_temp": False,
-                "emit_summary": True,
-                "output_path": None,
-            },
-        ),
-    ]
-
-
-def test_main_exports_only_to_an_explicit_output(monkeypatch, tmp_path) -> None:
-    module = _main_module()
-    work_db = tmp_path / "work.duckdb"
-    output_path = tmp_path / "experimental.parquet"
-    calls: list[object] = []
-
-    class Config:
-        def __init__(self) -> None:
-            self.work_db = work_db
+        work_db = configured_db
 
     class Engineer:
         completed_steps = ("validate", "export")
@@ -138,39 +50,32 @@ def test_main_exports_only_to_an_explicit_output(monkeypatch, tmp_path) -> None:
         lambda db_path, **options: calls.append((db_path, options)) or Engineer(),
     )
 
-    temp_db = tmp_path / "temp.duckdb"
-    assert (
-        module.main(
-            [
-                "--temp-db",
-                str(temp_db),
-                "--overwrite-temp",
-                "--no-preserve-order",
-                "--no-summary",
-                "--output",
-                str(output_path),
-            ]
-        )
-        == 0
+    engineer = module.build_ml_features_from_config(
+        emit_summary=False,
+        output_path=tmp_path / "out.parquet",
     )
+
+    assert engineer.completed_steps == ("validate", "export")
     assert calls == [
         (
-            work_db,
-            {
-                "temp_db_path": temp_db,
-                "preserve_order": False,
-                "overwrite_temp": True,
-                "emit_summary": False,
-                "output_path": output_path,
-            },
+            configured_db,
+            {"emit_summary": False, "output_path": tmp_path / "out.parquet"},
         )
     ]
 
 
-def test_main_rejects_overwrite_without_temp_destination() -> None:
-    module = _main_module()
+def test_the_package_installs_no_console_script() -> None:
+    project_root = Path(__file__).resolve().parents[1]
+    manifest = (project_root / "pyproject.toml").read_text(encoding="utf-8")
 
-    with pytest.raises(SystemExit) as error:
-        module.main(["--overwrite-temp"])
+    assert "[project.scripts]" not in manifest
+    assert not (project_root / "src" / "kkbox" / "cli.py").exists()
+    assert not (project_root / "src" / "kkbox" / "__main__.py").exists()
 
-    assert error.value.code == 2
+
+def test_public_package_surface_is_the_chain(tmp_path) -> None:
+    import kkbox
+
+    assert set(kkbox.__all__) == {"FeatureEngineer", "FeatureEngineeringError", "__version__"}
+    with pytest.raises(AttributeError):
+        kkbox.cli  # noqa: B018

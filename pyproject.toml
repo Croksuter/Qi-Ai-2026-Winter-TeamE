@@ -14,9 +14,6 @@ dependencies = [
     "tqdm>=4.67.1",
 ]
 
-[project.scripts]
-kkbox = "kkbox.cli:main"
-
 [dependency-groups]
 dev = [
     "pytest>=8.0",

@@ -1,8 +1,9 @@
 # KKBox Churn Prediction - Claude Reference Document
 
 > 이 문서의 수치와 함수별 설명은 legacy 연구 참고 자료다. 실행 계약은 `README.md`,
-> `docs/data-layout.md`, `configs/*.toml`, `AUDIT.md`가 우선한다. 데이터 변경은
-> `uv run kkbox ...` CLI로만 수행하며 legacy Python 스크립트를 직접 실행하지 않는다.
+> `docs/data-layout.md`, `configs/*.toml`, `AUDIT.md`가 우선한다. 명령줄 래퍼는 없다.
+> 데이터 변경은 `kkbox.pipeline` / `kkbox.raw`의 Python API로만 수행하며 legacy Python
+> 스크립트를 직접 실행하지 않는다.
 
 이 문서는 KKBox 프로젝트의 데이터 구조, 전처리 파이프라인, 테이블 스키마를 종합 정리한 참조 문서입니다.
 
@@ -316,12 +317,19 @@ KKBox/
 ```bash
 # 환경 설정
 uv sync
+```
+
+```python
+from kkbox import pipeline
+from kkbox.config import PipelineConfig
+
+config = PipelineConfig.load()
 
 # 전처리 실행
-uv run kkbox pipeline run --clean
+pipeline.run_pipeline(config, clean=True)
 
 # 피처 엔지니어링
-uv run kkbox pipeline run --from features --to features
+pipeline.run_pipeline(config, from_stage="features", to_stage="features")
 ```
 
 ---

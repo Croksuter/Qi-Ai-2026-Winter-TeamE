@@ -19,24 +19,35 @@ fingerprint만 manifest로 추적한다.
 
 ## 시작하기
 
+명령줄 래퍼는 없다. 모든 작업은 Python API로 호출한다.
+
 ```bash
 uv sync --all-groups
-uv run kkbox raw inventory
-uv run kkbox raw verify
-uv run kkbox pipeline run --clean
-uv run kkbox pipeline verify
 ```
 
-`raw pack`은 Parquet staging 파일이 있는 최초 마이그레이션에서 한 번만 실행한다. 이미
-canonical DB가 있으면 자동 덮어쓰지 않는다. 새 archive에서 복구할 때만 `raw convert`를
-사용한다. 이 명령은 POSIX `/dev/stdin`으로
-CSV를 디스크에 만들지 않고 Zstd Parquet을 만든다. `raw pack`은 9개 Parquet을 같은 이름의
-DuckDB 테이블로 적재하고 행 수·스키마·키·내용 fingerprint와 DB SHA-256을 검증한 뒤
-Parquet을 삭제한다. 파이프라인은 canonical DB를 작업 경로로 복사한 후 복사본만 변경한다.
+```python
+from kkbox import raw, pipeline
+from kkbox.config import PipelineConfig, RawConfig
 
-```bash
-uv run kkbox raw convert  # archive 복구 때만
-uv run kkbox raw pack     # 9개 Parquet staging을 DB로 확정할 때만
+raw_config = RawConfig.load()
+raw.inventory(raw_config)
+raw.verify(raw_config)
+
+config = PipelineConfig.load()
+pipeline.run_pipeline(config, clean=True)
+pipeline.verify_pipeline(config)
+```
+
+`raw.pack_database`는 Parquet staging 파일이 있는 최초 마이그레이션에서 한 번만 실행한다.
+이미 canonical DB가 있으면 자동 덮어쓰지 않는다. 새 archive에서 복구할 때만
+`raw.convert_many`를 사용한다. 이 함수는 POSIX `/dev/stdin`으로 CSV를 디스크에 만들지 않고
+Zstd Parquet을 만든다. `raw.pack_database`는 9개 Parquet을 같은 이름의 DuckDB 테이블로
+적재하고 행 수·스키마·키·내용 fingerprint와 DB SHA-256을 검증한 뒤 Parquet을 삭제한다.
+파이프라인은 canonical DB를 작업 경로로 복사한 후 복사본만 변경한다.
+
+```python
+raw.convert_many(raw_config, dataset=None)   # archive 복구 때만
+raw.pack_database(raw_config)                # 9개 Parquet staging을 DB로 확정할 때만
 ```
 
 ## 단계별 실행
@@ -47,14 +58,34 @@ uv run kkbox raw pack     # 9개 Parquet staging을 DB로 확정할 때만
 ingest -> merge -> filters -> sequences -> features
 ```
 
-```bash
-uv run kkbox pipeline run --from ingest --to merge
-uv run kkbox pipeline run --from filters --to features
+```python
+pipeline.run_pipeline(config, from_stage="ingest", to_stage="merge")
+pipeline.run_pipeline(config, from_stage="filters", to_stage="features")
 ```
 
-중간 단계부터 시작하면 직전 checkpoint를 검증해 새 작업 DB로 복원한다. `--clean`은
-checkpoint를 삭제하므로 `--from ingest`와만 함께 사용할 수 있다. 누락 원본, 누락 테이블,
-빈 테이블, 스키마 또는 fingerprint 불일치는 warning으로 건너뛰지 않고 실패한다.
+중간 단계부터 시작하면 직전 checkpoint를 검증해 새 작업 DB로 복원한다. `clean=True`는
+checkpoint를 삭제하므로 `from_stage="ingest"`와만 함께 사용할 수 있다. 누락 원본, 누락
+테이블, 빈 테이블, 스키마 또는 fingerprint 불일치는 warning으로 건너뛰지 않고 실패한다.
+
+## Feature 체인 직접 사용
+
+`FeatureEngineer`는 하나의 DuckDB를 소유하고 모든 단계를 staged transaction으로 적용한다.
+`set`이 체인 baseline을 잡으므로 이후 `summary`는 항상 시작 시점과 비교된다.
+
+```python
+from kkbox import FeatureEngineer
+
+(
+    FeatureEngineer("data/raw/kkbox.duckdb")
+    .set(temp_db_path="data/work/kkbox.tmp.duckdb", overwrite=True, threads=8)
+    .concat_tables(("train", "train_v2"), "train", key="msno", desc="3월 라벨 우선")
+    .columns("all", cols=("msno",), rename="user_id")
+    .aggregate("user_logs", "log_features", by="user_id", aggs={"log_days": "count(*)"})
+    .merge_table(("members", "log_features"), "ml_features", on="user_id", how="left")
+    .expect("ml_features", key="user_id", nulls=0)
+    .export("data/processed/ml_features.parquet")
+)
+```
 
 ## 프로젝트 구조
 
@@ -62,7 +93,7 @@ checkpoint를 삭제하므로 `--from ingest`와만 함께 사용할 수 있다.
 configs/                 데이터 원본, 버전 대응, 최종 검증 계약
 docs/                    데이터 배치와 운영 설명
 manifests/               raw 및 단계별 무결성 manifest
-src/kkbox/               CLI, canonical orchestration, fluent DuckDB/feature API
+src/kkbox/               canonical orchestration, fluent DuckDB/feature API
 src/main.py              세부 체인으로 작성된 ML feature composition root
 .deprecated/src-legacy-2026-08-06/
                          이전 src 전체의 immutable snapshot

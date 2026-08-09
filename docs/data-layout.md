@@ -29,19 +29,26 @@ a CSV file.
 - `data/processed/`: final model-ready datasets.
 - `data/.deprecated/`: legacy data retained until the deletion gate in `AUDIT.md` is cleared.
 
-## Commands
+## Calls
 
-```bash
-uv run kkbox raw inventory
-uv run kkbox raw verify
-uv run kkbox pipeline run --clean
-uv run kkbox pipeline run --from filters --to features
-uv run kkbox pipeline verify
+The package has no command-line wrapper; every operation is a Python call.
+
+```python
+from kkbox import pipeline, raw
+from kkbox.config import PipelineConfig, RawConfig
+
+raw.inventory(RawConfig.load())
+raw.verify(RawConfig.load())
+
+config = PipelineConfig.load()
+pipeline.run_pipeline(config, clean=True)
+pipeline.run_pipeline(config, from_stage="filters", to_stage="features")
+pipeline.verify_pipeline(config)
 ```
 
-Use `uv run kkbox raw pack` only while migrating a complete nine-file Parquet staging set. For
-archive recovery, run `raw convert` first and `raw pack` second. A canonical DB is never replaced
-implicitly.
+Use `raw.pack_database` only while migrating a complete nine-file Parquet staging set. For
+archive recovery, call `raw.convert_many` first and `raw.pack_database` second. A canonical DB is
+never replaced implicitly.
 
 Pipeline stages are `ingest`, `merge`, `filters`, `sequences`, and `features`. Starting after
 `merge` restores the previous verified checkpoint into a newly created work database.

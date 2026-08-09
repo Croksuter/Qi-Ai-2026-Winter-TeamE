@@ -25,7 +25,7 @@ Phase 3: 통합 및 내보내기
 if __name__ == "__main__":
     raise SystemExit(
         "Direct execution of src/feature-engineer-for-ml.py is disabled. "
-        "Use `uv run kkbox pipeline run --from features --to features`."
+        "Call kkbox.pipeline.run_pipeline(config, from_stage='features', to_stage='features')."
     )
 
 import os
