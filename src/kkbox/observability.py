@@ -292,7 +292,14 @@ class ChainReporter:
     # Emission
     # ------------------------------------------------------------------
 
-    def emit_scope(self, title: str, database: str, scope: Mapping[str, Any]) -> None:
+    def emit_scope(
+        self,
+        title: str,
+        database: str,
+        scope: Mapping[str, Any],
+        *,
+        desc: str | None = None,
+    ) -> None:
         report = Table(
             title=Text(title, style="bold green"),
             box=box.ROUNDED,
@@ -300,6 +307,8 @@ class ChainReporter:
         )
         report.add_column("Field", style="bold")
         report.add_column("Value", overflow="fold")
+        if desc:
+            report.add_row("Description", desc)
         report.add_row("Database", database)
         report.add_row("Tables", format_scope_value(scope.get("tables", "all")))
         report.add_row("Columns", format_scope_value(scope.get("columns", ())))
@@ -308,8 +317,14 @@ class ChainReporter:
             report.add_row("Destination", str(destination))
         self._emit(report)
 
-    def emit_summary(self, title: str, snapshot: Mapping[str, Any]) -> None:
-        report = self._new_report(title)
+    def emit_summary(
+        self,
+        title: str,
+        snapshot: Mapping[str, Any],
+        *,
+        desc: str | None = None,
+    ) -> None:
+        report = self._new_report(title, desc=desc)
         report.add_column("Table", overflow="fold")
         report.add_column("Column", overflow="fold")
         report.add_column("Type", overflow="fold")
@@ -348,8 +363,10 @@ class ChainReporter:
         before: Mapping[str, Any],
         after: Mapping[str, Any],
         comparison: Mapping[str, Any],
+        *,
+        desc: str | None = None,
     ) -> None:
-        tables_report = self._new_report(f"{title} · TABLES")
+        tables_report = self._new_report(f"{title} · TABLES", desc=desc)
         for heading in ("Table", "State", "Rows", "Columns", "Schema"):
             tables_report.add_column(heading, overflow="fold")
 
@@ -522,9 +539,10 @@ class ChainReporter:
     # Internals
     # ------------------------------------------------------------------
 
-    def _new_report(self, title: str) -> Table:
+    def _new_report(self, title: str, *, desc: str | None = None) -> Table:
         return Table(
             title=Text(title, style="bold cyan"),
+            caption=Text(desc, style="italic") if desc else None,
             box=box.ROUNDED,
             header_style="bold",
             min_width=min(self._console.width, cell_len(title) + 4),

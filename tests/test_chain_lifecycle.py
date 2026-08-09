@@ -1,0 +1,484 @@
+"""Chain lifecycle: settings, temporary databases, and step observation."""
+
+from __future__ import annotations
+
+import gc
+import io
+import time
+from pathlib import Path
+
+import duckdb
+import pytest
+from rich.console import Console
+
+from kkbox import FeatureEngineer, observability
+from kkbox.feature_engineering import FeatureEngineeringError
+
+
+def _execute(db_path: Path, sql: str) -> None:
+    connection = duckdb.connect(str(db_path))
+    try:
+        connection.execute(sql)
+    finally:
+        connection.close()
+
+
+def _rows(db_path: Path, sql: str) -> list[tuple[object, ...]]:
+    connection = duckdb.connect(str(db_path), read_only=True)
+    try:
+        return connection.execute(sql).fetchall()
+    finally:
+        connection.close()
+
+
+# ============================================================================
+# Temporary database ownership
+# ============================================================================
+
+
+def test_set_continues_on_an_atomic_database_copy(tmp_path) -> None:
+    source = tmp_path / "source.duckdb"
+    working = tmp_path / "work" / "copy.duckdb"
+    _execute(source, "CREATE TABLE values_table AS SELECT 1 AS value")
+
+    engineer = (
+        FeatureEngineer(source)
+        .set(temp_db_path=working, preserve_order=True)
+        .sql("INSERT INTO values_table VALUES (2)")
+    )
+
+    assert engineer.db_path == working
+    assert _rows(source, "SELECT * FROM values_table") == [(1,)]
+    assert _rows(working, "SELECT * FROM values_table ORDER BY value") == [(1,), (2,)]
+    assert engineer.completed_steps == ("set", "sql")
+    Path(f"{working}.wal").touch()
+
+    engineer.close()
+    engineer.close()
+
+    assert source.is_file()
+    assert not working.exists()
+    assert not Path(f"{working}.wal").exists()
+
+
+def test_owned_temp_database_is_removed_when_engineer_lifetime_ends(tmp_path) -> None:
+    source = tmp_path / "source.duckdb"
+    working = tmp_path / "work.duckdb"
+    _execute(source, "CREATE TABLE values_table AS SELECT 1 AS value")
+
+    def create_temporary_chain() -> None:
+        engineer = FeatureEngineer(source).set(temp_db_path=working)
+        assert engineer.db_path == working
+        assert working.is_file()
+
+    create_temporary_chain()
+    gc.collect()
+
+    assert source.is_file()
+    assert not working.exists()
+
+
+def test_context_manager_removes_temp_database_after_failure(tmp_path) -> None:
+    source = tmp_path / "source.duckdb"
+    working = tmp_path / "work.duckdb"
+    _execute(source, "CREATE TABLE values_table AS SELECT 1 AS value")
+
+    with (
+        pytest.raises(RuntimeError, match="research step failed"),
+        FeatureEngineer(source) as engineer,
+    ):
+        engineer.set(temp_db_path=working)
+        assert working.is_file()
+        raise RuntimeError("research step failed")
+
+    assert source.is_file()
+    assert not working.exists()
+
+
+def test_failed_database_copy_removes_partial_file(tmp_path, monkeypatch) -> None:
+    source = tmp_path / "source.duckdb"
+    working = tmp_path / "work.duckdb"
+    partial = working.with_suffix(working.suffix + ".partial")
+    _execute(source, "CREATE TABLE values_table AS SELECT 1 AS value")
+    working.write_bytes(b"stale temporary database")
+
+    def fail_after_partial_copy(source_path: Path, destination_path: Path) -> None:
+        del source_path
+        Path(destination_path).write_bytes(b"incomplete")
+        raise OSError("disk full")
+
+    monkeypatch.setattr("kkbox.feature_engineering.shutil.copy2", fail_after_partial_copy)
+
+    with pytest.raises(OSError, match="disk full"):
+        FeatureEngineer(source).set(temp_db_path=working, overwrite=True)
+
+    assert source.is_file()
+    assert not working.exists()
+    assert not partial.exists()
+
+
+def test_failed_database_export_preserves_previous_destination(tmp_path, monkeypatch) -> None:
+    source = tmp_path / "source.duckdb"
+    exported = tmp_path / "exported.duckdb"
+    partial = exported.with_suffix(exported.suffix + ".partial")
+    _execute(source, "CREATE TABLE values_table AS SELECT 'new' AS value")
+    _execute(exported, "CREATE TABLE values_table AS SELECT 'old' AS value")
+
+    def fail_after_partial_copy(source_path: Path, destination_path: Path) -> None:
+        del source_path
+        Path(destination_path).write_bytes(b"incomplete")
+        raise OSError("disk full")
+
+    monkeypatch.setattr("kkbox.feature_engineering.shutil.copy2", fail_after_partial_copy)
+
+    with pytest.raises(OSError, match="disk full"):
+        FeatureEngineer(source).export(db_path=exported, overwrite=True)
+
+    assert _rows(exported, "SELECT value FROM values_table") == [("old",)]
+    assert not partial.exists()
+
+
+# ============================================================================
+# Settings
+# ============================================================================
+
+
+def test_settings_are_applied_to_every_connection(tmp_path) -> None:
+    db_path = tmp_path / "work.duckdb"
+    spill = tmp_path / "spill"
+    _execute(db_path, "CREATE TABLE features AS SELECT 1::BIGINT AS score")
+
+    engineer = FeatureEngineer(db_path).set(
+        threads=3,
+        memory_limit="512MB",
+        temp_directory=spill,
+        preserve_order=False,
+    )
+
+    connection = engineer._connect(read_only=True)
+    try:
+        current = dict(
+            connection.execute(
+                "SELECT name, value FROM duckdb_settings() WHERE name IN "
+                "('threads', 'memory_limit', 'temp_directory', 'preserve_insertion_order')"
+            ).fetchall()
+        )
+    finally:
+        connection.close()
+
+    assert current["threads"] == "3"
+    assert current["preserve_insertion_order"] == "false"
+    assert current["temp_directory"] == str(spill)
+    assert spill.is_dir()
+    assert "MiB" in current["memory_limit"] or "MB" in current["memory_limit"]
+
+
+def test_repeated_set_only_changes_what_is_passed(tmp_path) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(db_path, "CREATE TABLE features AS SELECT 1::BIGINT AS score")
+
+    engineer = FeatureEngineer(db_path).set(preserve_order=False, threads=2)
+    engineer.set(memory_limit="1GB")
+
+    assert engineer.settings["preserve_order"] is False
+    assert engineer.settings["threads"] == 2
+    assert engineer.settings["memory_limit"] == "1GB"
+
+
+def test_invalid_settings_are_rejected(tmp_path) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(db_path, "CREATE TABLE features AS SELECT 1::BIGINT AS score")
+    engineer = FeatureEngineer(db_path)
+
+    with pytest.raises(FeatureEngineeringError, match="threads must be a positive integer"):
+        engineer.set(threads=0)
+    with pytest.raises(FeatureEngineeringError, match="memory_limit must look like"):
+        engineer.set(memory_limit="lots")
+    with pytest.raises(FeatureEngineeringError, match="progress_interval"):
+        engineer.set(progress_interval=0)
+
+
+def test_default_progress_interval_is_one_second(tmp_path) -> None:
+    engineer = FeatureEngineer(tmp_path / "missing.duckdb")
+
+    assert engineer.settings["progress_interval"] == 1.0
+
+
+# ============================================================================
+# Chain baseline
+# ============================================================================
+
+
+def test_set_establishes_chain_baseline_for_later_summaries(tmp_path, capsys) -> None:
+    source = tmp_path / "source.duckdb"
+    working = tmp_path / "work.duckdb"
+    _execute(
+        source,
+        "CREATE TABLE features AS SELECT * FROM (VALUES (1, 10), (2, 20)) rows(user_id, score)",
+    )
+
+    engineer = FeatureEngineer(source).set(temp_db_path=working)
+
+    assert engineer.operation_history[-1]["baseline_established"] is True
+
+    engineer.sql("UPDATE features SET score = score * 10")
+    capsys.readouterr()
+    engineer.summary()
+
+    output = capsys.readouterr().out
+    assert "STEP 03 · summary · BASELINE (S01) ↔ CURRENT · TABLES" in output
+    assert "SUMMARY · CHAIN BASELINE" not in output
+    record = engineer.operation_history[-1]
+    assert record["baseline_established"] is False
+    score = record["comparison"]["tables"]["features"]["target_columns"]["score"]
+    assert score["min_before"] == 10
+    assert score["max_after"] == 200
+    assert score["content_changed"] is True
+    engineer.close()
+
+
+def test_set_without_baseline_defers_to_first_summary(tmp_path) -> None:
+    source = tmp_path / "source.duckdb"
+    working = tmp_path / "work.duckdb"
+    _execute(source, "CREATE TABLE features AS SELECT 1::BIGINT AS score")
+
+    engineer = FeatureEngineer(source).set(temp_db_path=working, baseline=False)
+
+    assert "baseline_established" not in engineer.operation_history[-1]
+
+    engineer.summary(emit=False)
+
+    assert engineer.operation_history[-1]["baseline_established"] is True
+    engineer.close()
+
+
+def test_summary_compares_chain_baseline_to_current_column_quality(tmp_path, capsys) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(
+        db_path,
+        "CREATE TABLE features AS SELECT * FROM "
+        "(VALUES (1, 10), (2, NULL), (3, 2)) rows(user_id, score)",
+    )
+    engineer = FeatureEngineer(db_path)
+
+    engineer.summary()
+
+    baseline_output = capsys.readouterr().out
+    assert "STEP 01 · summary · SUMMARY · CHAIN BASELINE" in baseline_output
+    assert "BEFORE ↔ AFTER" not in baseline_output
+    assert "INTEGER" in baseline_output
+    assert "Nulls" in baseline_output
+    assert "33.33%" in baseline_output
+    assert "[2, 10]" in baseline_output
+    assert engineer.operation_history[-1]["baseline_established"] is True
+
+    engineer.sql("UPDATE features SET score = score * 10")
+    capsys.readouterr()
+    engineer.summary()
+
+    current_output = capsys.readouterr().out
+    assert "STEP 03 · summary · BASELINE (S01) ↔ CURRENT · TABLES" in current_output
+    assert "STEP 03 · summary · BASELINE (S01) ↔ CURRENT · COLUMNS · QUALITY" in current_output
+    assert (
+        "STEP 03 · summary · BASELINE (S01) ↔ CURRENT · COLUMNS · DISTRIBUTION" in current_output
+    )
+
+    record = engineer.operation_history[-1]
+    score = record["comparison"]["tables"]["features"]["target_columns"]["score"]
+    assert record["comparison_basis"] == "chain_summary_baseline"
+    assert record["baseline_established"] is False
+    assert score["min_before"] == 2
+    assert score["max_before"] == 10
+    assert score["min_after"] == 20
+    assert score["max_after"] == 100
+    assert score["null_percentage_before"] == pytest.approx(100 / 3)
+    assert score["null_percentage_after"] == pytest.approx(100 / 3)
+    assert score["content_changed"] is True
+
+    detached = engineer.last_summary
+    detached["features"]["target_columns"]["score"]["min"] = "corrupted"
+    assert engineer.last_summary["features"]["target_columns"]["score"]["min"] == 20
+
+
+def test_selected_table_summary_establishes_complete_chain_baseline(tmp_path) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(
+        db_path,
+        "CREATE TABLE first_table AS SELECT 1::BIGINT AS value; "
+        "CREATE TABLE second_table AS SELECT 2::BIGINT AS value",
+    )
+    engineer = FeatureEngineer(db_path)
+
+    engineer.table_summary(("first_table",), emit=False)
+    engineer.summary(emit=False)
+
+    comparison = engineer.operation_history[-1]["comparison"]["tables"]
+    assert comparison["first_table"]["state"] == "retained"
+    assert comparison["second_table"]["state"] == "retained"
+
+
+# ============================================================================
+# Step observation
+# ============================================================================
+
+
+def test_chain_logs_increment_top_level_step_numbers(tmp_path, capsys) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(db_path, "CREATE TABLE features AS SELECT 1::BIGINT AS score")
+    engineer = FeatureEngineer(db_path)
+
+    engineer.sql("UPDATE features SET score = 2").table_summary(("features",))
+
+    output = capsys.readouterr().out
+    assert "STEP 01 · sql · START" in output
+    assert "STEP 01 · sql · END │ DONE │ elapsed" in output
+    assert "STEP 02 · table_summary · START" in output
+    assert "STEP 02 · table_summary · SUMMARY · CHAIN BASELINE" in output
+    assert "STEP 02 · table_summary · END │ DONE │ elapsed" in output
+    assert [record["step_number"] for record in engineer.operation_history] == [1, 2]
+
+
+def test_step_description_reaches_the_report_and_the_history(tmp_path, capsys) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(db_path, "CREATE TABLE features AS SELECT 1::BIGINT AS score")
+    engineer = FeatureEngineer(db_path)
+
+    engineer.sql("UPDATE features SET score = 2", desc="scale the pilot cohort")
+
+    output = capsys.readouterr().out
+    assert "Description" in output
+    assert "scale the pilot cohort" in output
+    record = engineer.operation_history[-1]
+    assert record["description"] == "scale the pilot cohort"
+
+
+def test_step_without_description_records_none(tmp_path) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(db_path, "CREATE TABLE features AS SELECT 1::BIGINT AS score")
+    engineer = FeatureEngineer(db_path)
+
+    engineer.sql("UPDATE features SET score = 2")
+
+    assert engineer.operation_history[-1]["description"] is None
+
+
+def test_failed_step_records_description_and_unchanged_result(tmp_path, capsys) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(db_path, "CREATE TABLE features AS SELECT 1::BIGINT AS score")
+    engineer = FeatureEngineer(db_path)
+
+    with pytest.raises(FeatureEngineeringError, match="SQL step failed"):
+        engineer.sql("UPDATE missing_table SET score = 2", desc="typo on purpose")
+
+    output = capsys.readouterr().out
+    assert "STEP 01 · sql · START" in output
+    assert "typo on purpose" in output
+    assert "STEP 01 · sql · BEFORE ↔ AFTER · TABLES" in output
+    assert "retained" in output
+    assert "STEP 01 · sql · ERROR" in output
+    assert "FeatureEngineeringError" in output
+    assert "STEP 01 · sql · END │ ERROR │ elapsed" in output
+    record = engineer.operation_history[-1]
+    assert record["step_number"] == 1
+    assert record["status"] == "failed"
+    assert record["description"] == "typo on purpose"
+    assert record["comparison"]["tables"]["features"]["row_count_delta"] == 0
+    assert "FeatureEngineeringError" in record["error"]
+
+
+def test_elapsed_progress_refreshes_one_terminal_line(tmp_path) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(db_path, "CREATE TABLE features AS SELECT 1::BIGINT AS score")
+    output = io.StringIO()
+    engineer = FeatureEngineer(db_path, progress_interval=0.01)
+    engineer._reporter._console = Console(
+        file=output,
+        force_terminal=True,
+        force_interactive=True,
+        color_system=None,
+        width=100,
+    )
+
+    engineer._reporter.start_progress("STEP 07", "demo", "running")
+    time.sleep(0.15)
+    engineer._reporter.finish_progress("DONE")
+
+    progress_output = output.getvalue()
+    assert "\r" in progress_output
+    assert "STEP 07 · demo · END │ DONE │ elapsed" in progress_output
+    assert "PROGRESS" not in progress_output
+
+
+def test_step_logging_can_be_disabled(tmp_path, capsys) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(db_path, "CREATE TABLE features AS SELECT 1::BIGINT AS score")
+    engineer = FeatureEngineer(db_path, log_steps=False)
+
+    engineer.sql("UPDATE features SET score = 2")
+
+    assert capsys.readouterr().out == ""
+    assert engineer.operation_history == ()
+
+
+def test_console_failure_does_not_abort_or_mask_transform(tmp_path, monkeypatch) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(db_path, "CREATE TABLE features AS SELECT 1::BIGINT AS score")
+    engineer = FeatureEngineer(db_path)
+
+    def fail_console(*args, **kwargs) -> None:
+        del args, kwargs
+        raise BrokenPipeError("closed consumer")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(engineer._reporter._console, "print", fail_console)
+        engineer.summary()
+        engineer.sql("UPDATE features SET score = 2")
+        with pytest.raises(FeatureEngineeringError, match="SQL step failed"):
+            engineer.sql("UPDATE missing_table SET score = 3")
+
+    assert _rows(db_path, "SELECT score FROM features") == [(2,)]
+    assert [record["status"] for record in engineer.operation_history] == [
+        "completed",
+        "completed",
+        "failed",
+    ]
+
+
+# ============================================================================
+# Report formatting
+# ============================================================================
+
+
+def test_cell_formatters_reserve_delta_for_numeric_changes() -> None:
+    assert observability.numeric_cell(10, 13) == "10 ――(Δ +3)――→ 13"
+    assert observability.numeric_cell(5, 5) == "5"
+    assert observability.numeric_cell(None, None) == "—"
+    assert observability.numeric_cell(None, 7) == "— → 7"
+    assert observability.pair_cell("VARCHAR", "BIGINT") == "VARCHAR → BIGINT"
+    assert observability.pair_cell("BIGINT", "BIGINT") == "BIGINT"
+    assert observability.content_cell(True) == "changed"
+    assert observability.content_cell(None) == "—"
+    assert (
+        observability.format_profile_range(
+            {"exists": True, "type": "VARCHAR", "min": "alpha", "max": "omega"}
+        )
+        is None
+    )
+    assert (
+        observability.format_profile_range({"exists": True, "type": "INTEGER", "min": 2, "max": 10})
+        == "[2, 10]"
+    )
+    assert (
+        observability.nullity_cell(
+            {"null_count": 1, "null_percentage": 50.0},
+            {"null_count": 0, "null_percentage": 0.0},
+        )
+        == "1 (50.00%) ――(Δ -1; -50.00 pp)――→ 0 (0.00%)"
+    )
+    assert (
+        observability.nullity_cell(
+            {"null_count": 1, "null_percentage": 50.0},
+            {"null_count": 1, "null_percentage": 50.0},
+        )
+        == "1 (50.00%)"
+    )
