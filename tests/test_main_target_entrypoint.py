@@ -113,10 +113,11 @@ finally:
     )
 
     assert result.returncode == 0, result.stderr
-    assert "STEP 01 · set · START" in result.stdout
+    assert "STEP 01 · set" in result.stdout
+    assert "═" in result.stdout, "each step opens with a full-width banner"
     assert "work on a disposable copy of the canonical raw database" in result.stdout
     for step_number in range(2, 6):
-        assert f"STEP {step_number:02d} · concat_tables · START" in result.stdout
+        assert f"STEP {step_number:02d} · concat_tables" in result.stdout
         assert (
             f"STEP {step_number:02d} · concat_tables · BEFORE ↔ AFTER · TABLES" in result.stdout
         )

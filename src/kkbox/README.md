@@ -37,11 +37,24 @@ from kkbox import FeatureEngineer
 
 ## 공통 규칙
 
-**모든 변형 메서드는 `desc`를 받는다.** 이 단계가 왜 존재하는지 적는 자유 텍스트로,
-세 곳에 기록된다.
+**단계마다 전체 폭 배너로 열린다.** 배너 자체가 단계 사이의 경계라, 결과 표 주위에 별도
+구분선이 없다.
 
-- START 패널의 `Description` 행
-- 비교 테이블 하단 caption
+```text
+════════════════════════════════════════════════════════════════════════
+STEP 02 · concat_tables
+  "March labels supersede February labels for the same member"
+  train, train_v2  ──▶  train  ·  cols=msno  ·  db=data/work/kkbox.tmp.duckdb
+```
+
+배너 다음 줄이 `STEP nn · 메서드`, 그 아래가 `desc`(따옴표로 감싸 사람이 쓴 문장임을 구분),
+마지막이 이 단계가 건드리는 범위다. `set`이나 `export`처럼 대상이 파일이면 화살표가
+테이블이 아니라 `db=` 쪽에 붙는다.
+
+**모든 변형 메서드는 `desc`를 받는다.** 이 단계가 왜 존재하는지 적는 자유 텍스트로,
+두 곳에 기록된다.
+
+- 배너의 인용 줄
 - `operation_history[i]["description"]` (실패한 단계 포함)
 
 **행 수 보존이 기본이다.** 타입 있는 메서드는 staging 테이블을 만들어 행 수를 검증한 뒤에만
@@ -213,7 +226,7 @@ Schema 칸은 `retained`일 때만 변경 목록을 낸다. 새 테이블의 전
 | 색 | 의미 |
 |----|------|
 | 빨강 | 삭제됨 — `removed` / `missing` 행 전체 |
-| 초록 | 추가됨 — `created` 행 전체, START 패널의 Destination |
+| 초록 | 추가됨 — `created` 행 전체, 배너의 destination |
 | 파랑 | 바뀜 — 값이 실제로 달라진 셀만 |
 | 하양 | 나머지 전부 — 변화 없는 값, `—`, `same`, `none`, `retained` |
 

@@ -1225,7 +1225,7 @@ class FeatureEngineer:
         started_at = datetime.now().astimezone().isoformat()
         started = perf_counter()
         self._reporter.emit_scope(
-            self._step_title(operation, "START"),
+            f"{self._step_prefix(step_number)} · {operation}",
             str(self.db_path),
             scope,
             desc=desc,
@@ -1271,7 +1271,6 @@ class FeatureEngineer:
                         before,
                         after,
                         comparison,
-                        desc=desc,
                     )
                     self._reporter.emit_error(self._step_title(operation, "ERROR"), error)
                     self._reporter.finish_progress("ERROR")
@@ -1310,7 +1309,6 @@ class FeatureEngineer:
                         self._reporter.emit_summary(
                             self._step_title(operation, "SUMMARY · CHAIN BASELINE"),
                             after,
-                            desc=desc,
                         )
                     else:
                         self._reporter.emit_comparison(
@@ -1321,7 +1319,6 @@ class FeatureEngineer:
                             before,
                             after,
                             comparison,
-                            desc=desc,
                         )
             else:
                 self._reporter.emit_comparison(
@@ -1329,7 +1326,6 @@ class FeatureEngineer:
                     before,
                     after,
                     comparison,
-                    desc=desc,
                 )
             self._reporter.finish_progress("DONE")
             return result

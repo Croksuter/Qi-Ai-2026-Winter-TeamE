@@ -340,9 +340,10 @@ def test_chain_logs_increment_top_level_step_numbers(tmp_path, capsys) -> None:
     engineer.sql("UPDATE features SET score = 2").table_summary(("features",))
 
     output = _plain(capsys.readouterr().out)
-    assert "STEP 01 · sql · START" in output
+    assert "═" in output, "each step opens with a full-width banner"
+    assert "STEP 01 · sql" in output
     assert "STEP 01 · sql · END │ DONE │ elapsed" in output
-    assert "STEP 02 · table_summary · START" in output
+    assert "STEP 02 · table_summary" in output
     assert "STEP 02 · table_summary · SUMMARY · CHAIN BASELINE" in output
     assert "STEP 02 · table_summary · END │ DONE │ elapsed" in output
     assert [record["step_number"] for record in engineer.operation_history] == [1, 2]
@@ -356,8 +357,11 @@ def test_step_description_reaches_the_report_and_the_history(tmp_path, capsys) -
     engineer.sql("UPDATE features SET score = 2", desc="scale the pilot cohort")
 
     output = _plain(capsys.readouterr().out)
-    assert "Description" in output
-    assert "scale the pilot cohort" in output
+    banner, header, description = output.splitlines()[:3]
+    assert set(banner) == {"═"}
+    assert header == "STEP 01 · sql"
+    assert description == '  "scale the pilot cohort"'
+    assert "db=" in output
     record = engineer.operation_history[-1]
     assert record["description"] == "scale the pilot cohort"
 
@@ -381,8 +385,9 @@ def test_failed_step_records_description_and_unchanged_result(tmp_path, capsys) 
         engineer.sql("UPDATE missing_table SET score = 2", desc="typo on purpose")
 
     output = _plain(capsys.readouterr().out)
-    assert "STEP 01 · sql · START" in output
-    assert "typo on purpose" in output
+    assert output.startswith("═")
+    assert "STEP 01 · sql" in output
+    assert '"typo on purpose"' in output
     assert "STEP 01 · sql · BEFORE ↔ AFTER · TABLES" in output
     assert "retained" in output
     assert "STEP 01 · sql · ERROR" in output

@@ -22,7 +22,7 @@ from typing import Any
 
 from rich import box
 from rich.cells import cell_len
-from rich.console import Console
+from rich.console import Console, Group
 from rich.table import Table
 from rich.text import Text
 
@@ -209,6 +209,8 @@ CHANGED = "blue"
 NEUTRAL = "white"  # everything that stayed as it was
 
 ABSENT = "—"
+BANNER = "═"  # the full-width rule that opens each step
+BANNER_STYLE = "dim"
 
 _STATE_STYLES = {
     "retained": NEUTRAL,
@@ -384,31 +386,51 @@ class ChainReporter:
         *,
         desc: str | None = None,
     ) -> None:
-        report = Table(
-            title=Text(title, style="bold green"),
-            box=box.ROUNDED,
-            show_header=False,
-        )
-        report.add_column("Field", style="bold")
-        report.add_column("Value", overflow="fold")
+        """Open a step with a full-width banner, its intent, and its scope.
+
+        The banner is the boundary between steps, so no extra separator is
+        needed around the result tables that follow.
+        """
+
+        lines: list[Text] = [
+            Text(BANNER * self._console.width, style=BANNER_STYLE),
+            Text(title, style="bold cyan"),
+        ]
         if desc:
-            report.add_row("Description", Text(desc, style="italic"))
-        report.add_row("Database", Text(database, style=NEUTRAL))
-        report.add_row("Tables", Text(format_scope_value(scope.get("tables", "all"))))
-        report.add_row("Columns", Text(format_scope_value(scope.get("columns", ()))))
+            lines.append(Text.assemble("  ", (f'"{desc}"', "italic")))
+
+        tables = Text(format_scope_value(scope.get("tables", "all")), style=NEUTRAL)
+        db = Text(f"db={database}", style=NEUTRAL)
         destination = scope.get("destination")
         if destination:
-            report.add_row("Destination", Text(str(destination), style=CREATED))
-        self._emit(report)
+            arrow = Text.assemble(("  ──▶  ", CHANGED), (str(destination), CREATED))
+            # A destination holding a separator or a dot is a file, so it
+            # continues the database rather than the relation list.
+            if {"/", "\\", "."} & set(str(destination)):
+                db.append_text(arrow)
+            else:
+                tables.append_text(arrow)
+
+        details = [tables]
+        columns = format_scope_value(scope.get("columns", ()))
+        if columns != ABSENT:
+            details.append(Text(f"cols={columns}", style=NEUTRAL))
+        details.append(db)
+
+        scope_line = Text("  ")
+        for index, part in enumerate(details):
+            if index:
+                scope_line.append("  ·  ", style=NEUTRAL)
+            scope_line.append_text(part)
+        lines.append(scope_line)
+        self._emit(Group(*lines))
 
     def emit_summary(
         self,
         title: str,
         snapshot: Mapping[str, Any],
-        *,
-        desc: str | None = None,
     ) -> None:
-        report = self._new_report(title, desc=desc)
+        report = self._new_report(title)
         report.add_column("Table", overflow="fold")
         report.add_column("Column", overflow="fold")
         report.add_column("Type", overflow="fold")
@@ -455,10 +477,8 @@ class ChainReporter:
         before: Mapping[str, Any],
         after: Mapping[str, Any],
         comparison: Mapping[str, Any],
-        *,
-        desc: str | None = None,
     ) -> None:
-        tables_report = self._new_report(f"{title} · TABLES", desc=desc)
+        tables_report = self._new_report(f"{title} · TABLES")
         for heading in ("Table", "State", "Rows", "Columns", "Schema"):
             tables_report.add_column(heading, overflow="fold")
 
@@ -662,10 +682,9 @@ class ChainReporter:
     # Internals
     # ------------------------------------------------------------------
 
-    def _new_report(self, title: str, *, desc: str | None = None) -> Table:
+    def _new_report(self, title: str) -> Table:
         return Table(
             title=Text(title, style="bold cyan"),
-            caption=Text(desc, style="italic") if desc else None,
             box=box.ROUNDED,
             header_style="bold",
             min_width=min(self._console.width, cell_len(title) + 4),
