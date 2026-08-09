@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import io
+import re
 import time
 from pathlib import Path
 
@@ -29,6 +30,15 @@ def _rows(db_path: Path, sql: str) -> list[tuple[object, ...]]:
         return connection.execute(sql).fetchall()
     finally:
         connection.close()
+
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _plain(output: str) -> str:
+    """Captured console text without the colour codes the palette adds."""
+
+    return _ANSI.sub("", output)
 
 
 # ============================================================================
@@ -225,7 +235,7 @@ def test_set_establishes_chain_baseline_for_later_summaries(tmp_path, capsys) ->
     capsys.readouterr()
     engineer.summary()
 
-    output = capsys.readouterr().out
+    output = _plain(capsys.readouterr().out)
     assert "STEP 03 · summary · BASELINE (S01) ↔ CURRENT · TABLES" in output
     assert "SUMMARY · CHAIN BASELINE" not in output
     record = engineer.operation_history[-1]
@@ -263,7 +273,7 @@ def test_summary_compares_chain_baseline_to_current_column_quality(tmp_path, cap
 
     engineer.summary()
 
-    baseline_output = capsys.readouterr().out
+    baseline_output = _plain(capsys.readouterr().out)
     assert "STEP 01 · summary · SUMMARY · CHAIN BASELINE" in baseline_output
     assert "BEFORE ↔ AFTER" not in baseline_output
     assert "INTEGER" in baseline_output
@@ -276,7 +286,7 @@ def test_summary_compares_chain_baseline_to_current_column_quality(tmp_path, cap
     capsys.readouterr()
     engineer.summary()
 
-    current_output = capsys.readouterr().out
+    current_output = _plain(capsys.readouterr().out)
     assert "STEP 03 · summary · BASELINE (S01) ↔ CURRENT · TABLES" in current_output
     assert "STEP 03 · summary · BASELINE (S01) ↔ CURRENT · COLUMNS · QUALITY" in current_output
     assert (
@@ -329,7 +339,7 @@ def test_chain_logs_increment_top_level_step_numbers(tmp_path, capsys) -> None:
 
     engineer.sql("UPDATE features SET score = 2").table_summary(("features",))
 
-    output = capsys.readouterr().out
+    output = _plain(capsys.readouterr().out)
     assert "STEP 01 · sql · START" in output
     assert "STEP 01 · sql · END │ DONE │ elapsed" in output
     assert "STEP 02 · table_summary · START" in output
@@ -345,7 +355,7 @@ def test_step_description_reaches_the_report_and_the_history(tmp_path, capsys) -
 
     engineer.sql("UPDATE features SET score = 2", desc="scale the pilot cohort")
 
-    output = capsys.readouterr().out
+    output = _plain(capsys.readouterr().out)
     assert "Description" in output
     assert "scale the pilot cohort" in output
     record = engineer.operation_history[-1]
@@ -370,7 +380,7 @@ def test_failed_step_records_description_and_unchanged_result(tmp_path, capsys) 
     with pytest.raises(FeatureEngineeringError, match="SQL step failed"):
         engineer.sql("UPDATE missing_table SET score = 2", desc="typo on purpose")
 
-    output = capsys.readouterr().out
+    output = _plain(capsys.readouterr().out)
     assert "STEP 01 · sql · START" in output
     assert "typo on purpose" in output
     assert "STEP 01 · sql · BEFORE ↔ AFTER · TABLES" in output
@@ -416,7 +426,7 @@ def test_step_logging_can_be_disabled(tmp_path, capsys) -> None:
 
     engineer.sql("UPDATE features SET score = 2")
 
-    assert capsys.readouterr().out == ""
+    assert _plain(capsys.readouterr().out) == ""
     assert engineer.operation_history == ()
 
 
@@ -463,7 +473,7 @@ def test_each_relation_state_reports_only_what_it_can(tmp_path, capsys) -> None:
     capsys.readouterr()
     engineer.summary()
 
-    lines = capsys.readouterr().out.splitlines()
+    lines = _plain(capsys.readouterr().out).splitlines()
 
     removed = [line for line in lines if "gone" in line and "removed" in line]
     assert removed, "expected the dropped table and its columns to be reported"
@@ -483,6 +493,48 @@ def test_each_relation_state_reports_only_what_it_can(tmp_path, capsys) -> None:
     engineer.close()
 
 
+def test_colour_marks_state_and_can_be_switched_off(tmp_path, capsys) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(
+        db_path,
+        "CREATE TABLE keep AS SELECT 1::BIGINT AS user_id; "
+        "CREATE TABLE gone AS SELECT 1::BIGINT AS user_id",
+    )
+    engineer = FeatureEngineer(db_path).set(color=True)
+
+    engineer.sql("DROP TABLE gone")
+    capsys.readouterr()
+    engineer.summary()
+
+    coloured = capsys.readouterr().out
+    removed_line = next(line for line in coloured.splitlines() if "removed" in line)
+    assert "\x1b[31m" in removed_line, "a removed relation should be marked in red"
+    assert "removed" in _plain(removed_line)
+
+    engineer.set(color=False)
+    engineer.sql("CREATE TABLE fresh AS SELECT 1::BIGINT AS user_id")
+    capsys.readouterr()
+    engineer.summary()
+
+    assert "\x1b[" not in capsys.readouterr().out
+    engineer.close()
+
+
+def test_cells_are_immune_to_console_markup() -> None:
+    # Cells are Text, not markup strings, so a value shaped like a Rich tag
+    # renders literally instead of being parsed away.
+    output = io.StringIO()
+    console = Console(file=output, width=80, color_system=None)
+
+    console.print(observability.pair_cell("[bold]", "[dim]"))
+    console.print(observability.numeric_cell(None, "[red]"))
+
+    rendered = output.getvalue()
+    assert "[bold]" in rendered
+    assert "[dim]" in rendered
+    assert "[red]" in rendered
+
+
 def test_state_decides_how_a_metric_cell_renders() -> None:
     assert observability.is_gone("removed") is True
     assert observability.is_gone("missing") is True
@@ -490,24 +542,26 @@ def test_state_decides_how_a_metric_cell_renders() -> None:
     assert observability.is_new("created") is True
     assert observability.is_new("retained") is False
 
-    assert observability.transition_cell("removed", 10, None) == "—"
-    assert observability.transition_cell("created", None, 650_419) == "650,419"
-    assert observability.transition_cell("retained", 10, 13) == "10 ――(Δ +3)――→ 13"
+    assert observability.transition_cell("removed", 10, None).plain == "—"
+    assert observability.transition_cell("created", None, 650_419).plain == "650,419"
+    assert observability.transition_cell("retained", 10, 13).plain == "10 ――(Δ +3)――→ 13"
     assert (
-        observability.transition_cell("created", None, "BIGINT", pair=observability.pair_cell)
+        observability.transition_cell(
+            "created", None, "BIGINT", pair=observability.pair_cell
+        ).plain
         == "BIGINT"
     )
 
 
 def test_cell_formatters_reserve_delta_for_numeric_changes() -> None:
-    assert observability.numeric_cell(10, 13) == "10 ――(Δ +3)――→ 13"
-    assert observability.numeric_cell(5, 5) == "5"
-    assert observability.numeric_cell(None, None) == "—"
-    assert observability.numeric_cell(None, 7) == "— → 7"
-    assert observability.pair_cell("VARCHAR", "BIGINT") == "VARCHAR → BIGINT"
-    assert observability.pair_cell("BIGINT", "BIGINT") == "BIGINT"
-    assert observability.content_cell(True) == "changed"
-    assert observability.content_cell(None) == "—"
+    assert observability.numeric_cell(10, 13).plain == "10 ――(Δ +3)――→ 13"
+    assert observability.numeric_cell(5, 5).plain == "5"
+    assert observability.numeric_cell(None, None).plain == "—"
+    assert observability.numeric_cell(None, 7).plain == "— → 7"
+    assert observability.pair_cell("VARCHAR", "BIGINT").plain == "VARCHAR → BIGINT"
+    assert observability.pair_cell("BIGINT", "BIGINT").plain == "BIGINT"
+    assert observability.content_cell(True).plain == "changed"
+    assert observability.content_cell(None).plain == "—"
     assert (
         observability.format_profile_range(
             {"exists": True, "type": "VARCHAR", "min": "alpha", "max": "omega"}
@@ -522,13 +576,13 @@ def test_cell_formatters_reserve_delta_for_numeric_changes() -> None:
         observability.nullity_cell(
             {"null_count": 1, "null_percentage": 50.0},
             {"null_count": 0, "null_percentage": 0.0},
-        )
+        ).plain
         == "1 (50.00%) ――(Δ -1; -50.00 pp)――→ 0 (0.00%)"
     )
     assert (
         observability.nullity_cell(
             {"null_count": 1, "null_percentage": 50.0},
             {"null_count": 1, "null_percentage": 50.0},
-        )
+        ).plain
         == "1 (50.00%)"
     )

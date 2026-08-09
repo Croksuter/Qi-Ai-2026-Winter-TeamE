@@ -99,6 +99,7 @@ from kkbox import FeatureEngineer
 | `log_steps` | 관측 전체(콘솔 + `operation_history` + 프로파일링)를 끈다 |
 | `profile_columns` | 컬럼 프로파일(NULL 수, 근사 고유값, min/max, fingerprint)만 끈다 |
 | `progress_interval` | 경과 시간 줄 갱신 주기(초) |
+| `color` | 리포트 색상. `None`이면 자동(`FORCE_COLOR`/`NO_COLOR` 존중), `False`면 escape 시퀀스를 전혀 내지 않음 |
 | `strict_rows` | 행 수 보존 가드 |
 
 > **설정 인자는 전부 `None`=유지다.** 체인 중간에 다시 불러도 넘긴 것만 바뀐다.
@@ -205,6 +206,21 @@ with FeatureEngineer(src) as engineer:
 
 Schema 칸은 `retained`일 때만 변경 목록을 낸다. 새 테이블의 전체 스키마는 변경 내역이
 아니라 정의라서 `—`로 두고, 필요하면 `summary` baseline 표에서 본다.
+
+**색상은 훑어보기용이다.** 무엇이 바뀌었는지 눈으로 먼저 찾게 하는 게 목적이지 좋고 나쁨을
+판정하지 않는다.
+
+| 색 | 쓰이는 곳 |
+|----|-----------|
+| dim | 아무 일도 없음 — 변화 없는 값, `—`, `same`, `none`, `retained` |
+| 초록 | `created`, 그리고 START 패널의 Destination |
+| 빨강 | `removed` / `missing` |
+| 청록 | Δ 구간 — 변화의 크기 자체 |
+| 노랑 | 타입·스키마·내용 변경, 0이 아닌 NULL |
+
+`set(color=True/False)`로 강제할 수 있다. 기본값은 Rich의 자동 판별이라 터미널이면 켜지고
+파이프면 꺼지며, `FORCE_COLOR`/`NO_COLOR` 환경변수를 따른다. 로그를 파일로 남길 때
+`set(color=False)`를 주면 escape 시퀀스가 전혀 섞이지 않는다.
 
 ---
 

@@ -122,6 +122,7 @@ class FeatureEngineer:
         self._log_steps = True
         self._profile_columns = True
         self._progress_interval = 1.0
+        self._color: bool | None = None
         self._strict_rows = True
 
         self._observation_depth = 0
@@ -172,6 +173,7 @@ class FeatureEngineer:
             "log_steps": self._log_steps,
             "profile_columns": self._profile_columns,
             "progress_interval": self._progress_interval,
+            "color": self._color,
             "strict_rows": self._strict_rows,
         }
 
@@ -226,10 +228,14 @@ class FeatureEngineer:
         log_steps: bool | None = KEEP,
         profile_columns: bool | None = KEEP,
         progress_interval: float | None = KEEP,
+        color: bool | None = KEEP,
         strict_rows: bool | None = KEEP,
         desc: str | None = None,
     ) -> Self:
         """Configure the chain, optionally continuing against a database copy.
+
+        ``color`` forces the report palette on or off; left unset it follows
+        Rich's detection, which honours ``FORCE_COLOR`` and ``NO_COLOR``.
 
         Every setting defaults to ``None`` meaning "leave unchanged", so
         calling :meth:`set` again mid-chain adjusts only what is passed —
@@ -252,6 +258,7 @@ class FeatureEngineer:
             log_steps=log_steps,
             profile_columns=profile_columns,
             progress_interval=progress_interval,
+            color=color,
             strict_rows=strict_rows,
         )
 
@@ -301,6 +308,7 @@ class FeatureEngineer:
         log_steps: bool | None = KEEP,
         profile_columns: bool | None = KEEP,
         progress_interval: float | None = KEEP,
+        color: bool | None = KEEP,
         strict_rows: bool | None = KEEP,
     ) -> None:
         if preserve_order is not None:
@@ -328,7 +336,13 @@ class FeatureEngineer:
             if interval <= 0:
                 raise FeatureEngineeringError("progress_interval must be greater than zero")
             self._progress_interval = interval
-            self._reporter = ChainReporter(progress_interval=interval)
+        if color is not None:
+            self._color = bool(color)
+        if progress_interval is not None or color is not None:
+            self._reporter = ChainReporter(
+                progress_interval=self._progress_interval,
+                color=self._color,
+            )
         if strict_rows is not None:
             self._strict_rows = bool(strict_rows)
 
