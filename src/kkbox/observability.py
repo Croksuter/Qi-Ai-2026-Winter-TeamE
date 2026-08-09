@@ -201,29 +201,29 @@ def format_profile_range(profile: Mapping[str, Any] | None) -> str | None:
 
 # Cells are built as Text, never as markup strings: a value that happens to
 # look like "[bold]" would otherwise be parsed as a tag and vanish.
-IDLE = "dim"  # nothing happened here
-DELTA = "cyan"  # the magnitude of a change
+#
+# One colour per fate, applied to the whole cell so a row reads at a glance.
 CREATED = "green"
 REMOVED = "red"
-CHANGED = "yellow"  # schema, type, or content differs
-ALERT = "yellow"  # a value worth a second look, such as non-zero NULLs
+CHANGED = "blue"
+NEUTRAL = "white"  # everything that stayed as it was
 
 ABSENT = "—"
 
 _STATE_STYLES = {
-    "retained": IDLE,
+    "retained": NEUTRAL,
     "created": CREATED,
     "removed": REMOVED,
     "missing": REMOVED,
 }
 
 
-def absent_cell() -> Text:
-    return Text(ABSENT, style=IDLE)
+def absent_cell(style: str = NEUTRAL) -> Text:
+    return Text(ABSENT, style=style)
 
 
 def state_cell(state: str) -> Text:
-    return Text(state, style=_STATE_STYLES.get(state, ""))
+    return Text(state, style=_STATE_STYLES.get(state, NEUTRAL))
 
 
 def numeric_cell(before: Any, after: Any) -> Text:
@@ -232,14 +232,12 @@ def numeric_cell(before: Any, after: Any) -> Text:
     if before is None and after is None:
         return absent_cell()
     if before == after:
-        return Text(format_value(after), style=IDLE)
+        return Text(format_value(after), style=NEUTRAL)
     if isinstance(before, int) and isinstance(after, int):
-        return Text.assemble(
-            format_value(before),
-            (f" ――(Δ {after - before:+,})――→ ", DELTA),
-            format_value(after),
-        )
-    return Text.assemble(format_value(before), (" → ", DELTA), format_value(after))
+        moved = f"{format_value(before)} ――(Δ {after - before:+,})――→ {format_value(after)}"
+    else:
+        moved = f"{format_value(before)} → {format_value(after)}"
+    return Text(moved, style=CHANGED)
 
 
 def pair_cell(before: Any, after: Any) -> Text:
@@ -248,8 +246,8 @@ def pair_cell(before: Any, after: Any) -> Text:
     if before is None and after is None:
         return absent_cell()
     if before == after:
-        return Text(format_value(after), style=IDLE)
-    return Text.assemble(format_value(before), (" → ", CHANGED), format_value(after))
+        return Text(format_value(after), style=NEUTRAL)
+    return Text(f"{format_value(before)} → {format_value(after)}", style=CHANGED)
 
 
 def nullity_cell(
@@ -265,21 +263,19 @@ def nullity_cell(
     old_text = format_nullity(old_count, old_pct)
     new_text = format_nullity(new_count, new_pct)
     if old_count == new_count and old_pct == new_pct:
-        settled = new_count if new_count is not None else old_count
-        text = new_text if new_count is not None else old_text
-        return Text(text, style=ALERT if settled else IDLE)
+        return Text(new_text if new_count is not None else old_text, style=NEUTRAL)
     if isinstance(old_count, int) and isinstance(new_count, int):
         percentage_delta = (
             f"{float(new_pct) - float(old_pct):+.2f} pp"
             if old_pct is not None and new_pct is not None
             else ABSENT
         )
-        return Text.assemble(
-            old_text,
-            (f" ――(Δ {new_count - old_count:+,}; {percentage_delta})――→ ", DELTA),
-            (new_text, ALERT if new_count else ""),
+        moved = (
+            f"{old_text} ――(Δ {new_count - old_count:+,}; {percentage_delta})――→ {new_text}"
         )
-    return Text.assemble(old_text, (" → ", DELTA), new_text)
+    else:
+        moved = f"{old_text} → {new_text}"
+    return Text(moved, style=CHANGED)
 
 
 def transition_cell(
@@ -297,18 +293,18 @@ def transition_cell(
     """
 
     if is_gone(state):
-        return absent_cell()
+        return absent_cell(REMOVED)
     if is_new(state):
-        return Text(single(after) or ABSENT)
+        return Text(single(after) or ABSENT, style=CREATED)
     return pair(before, after)
 
 
-def content_cell(changed: Any) -> Text:
+def content_cell(changed: Any, state: str = "retained") -> Text:
     if changed is None:
-        return absent_cell()
+        return absent_cell(_STATE_STYLES.get(state, NEUTRAL))
     if changed:
         return Text("changed", style=CHANGED)
-    return Text("same", style=IDLE)
+    return Text("same", style=NEUTRAL)
 
 
 def schema_cell(values: Mapping[str, Any]) -> Text:
@@ -322,7 +318,7 @@ def schema_cell(values: Mapping[str, Any]) -> Text:
         cell.append_text(pair_cell(change["before"], change["after"]))
         cell.append("; ")
     if not cell.plain:
-        return Text("none", style=IDLE)
+        return Text("none", style=NEUTRAL)
     return cell[:-2]
 
 
@@ -397,7 +393,7 @@ class ChainReporter:
         report.add_column("Value", overflow="fold")
         if desc:
             report.add_row("Description", Text(desc, style="italic"))
-        report.add_row("Database", Text(database, style=IDLE))
+        report.add_row("Database", Text(database, style=NEUTRAL))
         report.add_row("Tables", Text(format_scope_value(scope.get("tables", "all"))))
         report.add_row("Columns", Text(format_scope_value(scope.get("columns", ()))))
         destination = scope.get("destination")
@@ -421,11 +417,11 @@ class ChainReporter:
         report.add_column("Approx unique", justify="right")
         report.add_column("Range", overflow="fold")
         for table, values in snapshot.get("tables", {}).items():
-            rows = Text(format_value(values.get("row_count")))
+            rows = Text(format_value(values.get("row_count")), style=NEUTRAL)
             profiles = values.get("target_columns", {})
             if not profiles:
                 report.add_row(
-                    Text(table),
+                    Text(table, style=NEUTRAL),
                     absent_cell(),
                     absent_cell(),
                     rows,
@@ -435,19 +431,21 @@ class ChainReporter:
                 )
                 continue
             for column, profile in profiles.items():
-                nulls = profile.get("null_count")
                 value_range = format_profile_range(profile)
                 report.add_row(
-                    Text(table),
-                    Text(column),
-                    Text(format_value(profile.get("type"))),
+                    Text(table, style=NEUTRAL),
+                    Text(column, style=NEUTRAL),
+                    Text(format_value(profile.get("type")), style=NEUTRAL),
                     rows,
                     Text(
-                        format_nullity(nulls, profile.get("null_percentage")),
-                        style=ALERT if nulls else IDLE,
+                        format_nullity(
+                            profile.get("null_count"),
+                            profile.get("null_percentage"),
+                        ),
+                        style=NEUTRAL,
                     ),
-                    Text(format_value(profile.get("approx_unique"))),
-                    Text(value_range) if value_range else absent_cell(),
+                    Text(format_value(profile.get("approx_unique")), style=NEUTRAL),
+                    Text(value_range, style=NEUTRAL) if value_range else absent_cell(),
                 )
         self._emit(report)
 
@@ -470,7 +468,7 @@ class ChainReporter:
         column_rows: list[dict[str, str]] = []
         if not table_comparisons:
             tables_report.add_row(
-                Text("database"),
+                Text("database", style=NEUTRAL),
                 pair_cell(snapshot_status(before), snapshot_status(after)),
                 absent_cell(),
                 absent_cell(),
@@ -481,7 +479,7 @@ class ChainReporter:
             new_table = after_tables.get(table, {"exists": False})
             state = str(values["state"])
             tables_report.add_row(
-                Text(table),
+                Text(table, style=_STATE_STYLES.get(state, NEUTRAL)),
                 state_cell(state),
                 transition_cell(
                     state,
@@ -493,7 +491,9 @@ class ChainReporter:
                     old_table.get("column_count"),
                     new_table.get("column_count"),
                 ),
-                schema_cell(values) if state == "retained" else absent_cell(),
+                schema_cell(values) if state == "retained" else absent_cell(
+                    _STATE_STYLES.get(state, NEUTRAL)
+                ),
             )
             old_profiles = old_table.get("target_columns", {})
             new_profiles = new_table.get("target_columns", {})
@@ -506,8 +506,8 @@ class ChainReporter:
                 new_profile = new_profiles.get(column) or {}
                 column_rows.append(
                     {
-                        "table": Text(table),
-                        "column": Text(column),
+                        "table": Text(table, style=_STATE_STYLES.get(column_state, NEUTRAL)),
+                        "column": Text(column, style=_STATE_STYLES.get(column_state, NEUTRAL)),
                         "state": state_cell(column_state),
                         "type": transition_cell(
                             column_state,
@@ -540,7 +540,10 @@ class ChainReporter:
                             ),
                             single=lambda profile: format_profile_range(profile) or "—",
                         ),
-                        "content": content_cell(column_values.get("content_changed")),
+                        "content": content_cell(
+                            column_values.get("content_changed"),
+                            column_state,
+                        ),
                     }
                 )
         self._emit(tables_report)

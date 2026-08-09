@@ -506,13 +506,24 @@ def test_colour_marks_state_and_can_be_switched_off(tmp_path, capsys) -> None:
     capsys.readouterr()
     engineer.summary()
 
-    coloured = capsys.readouterr().out
-    removed_line = next(line for line in coloured.splitlines() if "removed" in line)
-    assert "\x1b[31m" in removed_line, "a removed relation should be marked in red"
-    assert "removed" in _plain(removed_line)
+    coloured = capsys.readouterr().out.splitlines()
+
+    removed_line = next(line for line in coloured if "removed" in line)
+    assert "\x1b[31m" in removed_line, "a removed relation should be red"
+    retained_line = next(line for line in coloured if "retained" in line)
+    assert "\x1b[37m" in retained_line, "an untouched relation should be white"
+
+    engineer.set(color=True)
+    engineer.sql("CREATE TABLE fresh AS SELECT 1::BIGINT AS user_id")
+    engineer.sql("ALTER TABLE keep ALTER user_id TYPE INTEGER")
+    capsys.readouterr()
+    engineer.summary()
+
+    coloured = capsys.readouterr().out.splitlines()
+    assert any("\x1b[32m" in line and "created" in line for line in coloured), "new is green"
+    assert any("\x1b[34m" in line for line in coloured), "a changed value is blue"
 
     engineer.set(color=False)
-    engineer.sql("CREATE TABLE fresh AS SELECT 1::BIGINT AS user_id")
     capsys.readouterr()
     engineer.summary()
 
@@ -543,6 +554,10 @@ def test_state_decides_how_a_metric_cell_renders() -> None:
     assert observability.is_new("retained") is False
 
     assert observability.transition_cell("removed", 10, None).plain == "—"
+    assert observability.transition_cell("removed", 10, None).style == observability.REMOVED
+    assert observability.transition_cell("created", None, 3).style == observability.CREATED
+    assert observability.numeric_cell(10, 13).style == observability.CHANGED
+    assert observability.numeric_cell(10, 10).style == observability.NEUTRAL
     assert observability.transition_cell("created", None, 650_419).plain == "650,419"
     assert observability.transition_cell("retained", 10, 13).plain == "10 ――(Δ +3)――→ 13"
     assert (
