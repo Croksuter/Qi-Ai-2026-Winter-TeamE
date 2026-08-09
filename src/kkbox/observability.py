@@ -1,0 +1,603 @@
+"""Presentation and comparison layer for fluent DuckDB transformation chains.
+
+This module owns everything a chain shows on the console: snapshot
+comparison, cell formatting, Rich table construction, and the elapsed
+progress line. Transform classes stay free of rendering concerns and only
+hand snapshots and titles to :class:`ChainReporter`.
+
+Formatting rules:
+
+- ``Δ`` appears only for numeric differences (``10 ――(Δ +3)――→ 13``).
+- Categorical changes render as a plain pair (``VARCHAR → BIGINT``).
+- Unchanged values collapse to a single value instead of ``x → x``.
+- ``—`` always means "not applicable / not captured", never "no change".
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Mapping
+from time import perf_counter
+from typing import Any
+
+from rich import box
+from rich.cells import cell_len
+from rich.console import Console
+from rich.table import Table
+from rich.text import Text
+
+# ============================================================================
+# Snapshot comparison
+# ============================================================================
+
+
+def compare_snapshots(
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Diff two operation snapshots into a table/column comparison record."""
+
+    before_tables = before.get("tables", {})
+    after_tables = after.get("tables", {})
+    comparison: dict[str, Any] = {"tables": {}}
+    for table in dict.fromkeys((*before_tables, *after_tables)):
+        old = before_tables.get(table, {"exists": False})
+        new = after_tables.get(table, {"exists": False})
+        if not old.get("exists") or not new.get("exists"):
+            state = (
+                "created"
+                if new.get("exists")
+                else "removed"
+                if old.get("exists")
+                else "missing"
+            )
+            comparison["tables"][table] = {"state": state}
+            continue
+        old_schema = dict(old.get("schema", ()))
+        new_schema = dict(new.get("schema", ()))
+        columns_added = tuple(column for column in new_schema if column not in old_schema)
+        columns_removed = tuple(column for column in old_schema if column not in new_schema)
+        type_changes = {
+            column: {"before": old_schema[column], "after": new_schema[column]}
+            for column in old_schema.keys() & new_schema.keys()
+            if old_schema[column] != new_schema[column]
+        }
+        column_comparison: dict[str, Any] = {}
+        old_profiles = old.get("target_columns", {})
+        new_profiles = new.get("target_columns", {})
+        for column in dict.fromkeys((*old_profiles, *new_profiles)):
+            old_profile = old_profiles.get(column, {"exists": False})
+            new_profile = new_profiles.get(column, {"exists": False})
+            if not old_profile.get("exists") or not new_profile.get("exists"):
+                state = (
+                    "created"
+                    if new_profile.get("exists")
+                    else "removed"
+                    if old_profile.get("exists")
+                    else "missing"
+                )
+                column_comparison[column] = {"state": state}
+                continue
+            column_comparison[column] = {
+                "state": "retained",
+                "type_before": old_profile.get("type"),
+                "type_after": new_profile.get("type"),
+                "null_count_before": old_profile.get("null_count"),
+                "null_count_after": new_profile.get("null_count"),
+                "null_percentage_before": old_profile.get("null_percentage"),
+                "null_percentage_after": new_profile.get("null_percentage"),
+                "approx_unique_before": old_profile.get("approx_unique"),
+                "approx_unique_after": new_profile.get("approx_unique"),
+                "min_before": old_profile.get("min"),
+                "min_after": new_profile.get("min"),
+                "max_before": old_profile.get("max"),
+                "max_after": new_profile.get("max"),
+                "content_changed": (
+                    old_profile.get("value_fingerprint") != new_profile.get("value_fingerprint")
+                    if "value_fingerprint" in old_profile and "value_fingerprint" in new_profile
+                    else None
+                ),
+            }
+        old_rows = old.get("row_count")
+        new_rows = new.get("row_count")
+        comparison["tables"][table] = {
+            "state": "retained",
+            "row_count_before": old_rows,
+            "row_count_after": new_rows,
+            "row_count_delta": (
+                new_rows - old_rows
+                if isinstance(old_rows, int) and isinstance(new_rows, int)
+                else None
+            ),
+            "column_count_before": old.get("column_count"),
+            "column_count_after": new.get("column_count"),
+            "columns_added": columns_added,
+            "columns_removed": columns_removed,
+            "type_changes": type_changes,
+            "target_columns": column_comparison,
+        }
+    return comparison
+
+
+# ============================================================================
+# Value formatting
+# ============================================================================
+
+
+def is_string_type(type_name: Any) -> bool:
+    normalized = str(type_name or "").strip().upper()
+    return normalized.startswith(("VARCHAR", "CHAR", "TEXT", "STRING"))
+
+
+def format_value(value: Any) -> str:
+    if value is None:
+        return "—"
+    if isinstance(value, int) and not isinstance(value, bool):
+        return f"{value:,}"
+    return str(value)
+
+
+def format_percentage(value: Any) -> str:
+    if value is None:
+        return "—"
+    return f"{float(value):.2f}%"
+
+
+def format_nullity(count: Any, percentage: Any) -> str:
+    if count is None:
+        return "—"
+    return f"{format_value(count)} ({format_percentage(percentage)})"
+
+
+def format_elapsed(seconds: float) -> str:
+    elapsed = max(0, int(seconds))
+    hours, remainder = divmod(elapsed, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    if hours:
+        return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+    return f"{minutes:02d}:{seconds:02d}"
+
+
+def format_scope_value(value: Any) -> str:
+    if value == "all":
+        return "all"
+    if not value:
+        return "—"
+    if isinstance(value, str):
+        return value
+    return ", ".join(str(item) for item in value)
+
+
+def format_profile_range(profile: Mapping[str, Any] | None) -> str | None:
+    if (
+        not profile
+        or not profile.get("exists")
+        or is_string_type(profile.get("type"))
+        or (profile.get("min") is None and profile.get("max") is None)
+    ):
+        return None
+    return f"[{format_value(profile.get('min'))}, {format_value(profile.get('max'))}]"
+
+
+def numeric_cell(before: Any, after: Any) -> str:
+    """Render a numeric metric: single value when unchanged, Δ when it moved."""
+
+    if before is None and after is None:
+        return "—"
+    if before == after:
+        return format_value(after)
+    if isinstance(before, int) and isinstance(after, int):
+        return f"{format_value(before)} ――(Δ {after - before:+,})――→ {format_value(after)}"
+    return f"{format_value(before)} → {format_value(after)}"
+
+
+def pair_cell(before: Any, after: Any) -> str:
+    """Render a categorical value: single when unchanged, plain pair otherwise."""
+
+    if before is None and after is None:
+        return "—"
+    if before == after:
+        return format_value(after)
+    return f"{format_value(before)} → {format_value(after)}"
+
+
+def nullity_cell(
+    before: Mapping[str, Any] | None,
+    after: Mapping[str, Any] | None,
+) -> str:
+    old = before or {}
+    new = after or {}
+    old_count, new_count = old.get("null_count"), new.get("null_count")
+    old_pct, new_pct = old.get("null_percentage"), new.get("null_percentage")
+    if old_count is None and new_count is None:
+        return "—"
+    old_text = format_nullity(old_count, old_pct)
+    new_text = format_nullity(new_count, new_pct)
+    if old_count == new_count and old_pct == new_pct:
+        return new_text if new_count is not None else old_text
+    if isinstance(old_count, int) and isinstance(new_count, int):
+        percentage_delta = (
+            f"{float(new_pct) - float(old_pct):+.2f} pp"
+            if old_pct is not None and new_pct is not None
+            else "—"
+        )
+        return f"{old_text} ――(Δ {new_count - old_count:+,}; {percentage_delta})――→ {new_text}"
+    return f"{old_text} → {new_text}"
+
+
+def content_cell(changed: Any) -> str:
+    if changed is None:
+        return "—"
+    return "changed" if changed else "same"
+
+
+def schema_cell(values: Mapping[str, Any]) -> str:
+    changes = [f"+ {name}" for name in values.get("columns_added", ())]
+    changes.extend(f"- {name}" for name in values.get("columns_removed", ()))
+    changes.extend(
+        f"{name}: {pair_cell(change['before'], change['after'])}"
+        for name, change in values.get("type_changes", {}).items()
+    )
+    return "; ".join(changes) or "none"
+
+
+def snapshot_status(snapshot: Mapping[str, Any]) -> str:
+    if snapshot.get("error"):
+        return f"Error: {snapshot['error']}"
+    if not snapshot.get("database_exists"):
+        return f"Missing: {snapshot.get('database', 'database')}"
+    return "ready"
+
+
+def first_line(value: Any) -> str:
+    return str(value).splitlines()[0]
+
+
+# ============================================================================
+# Console reporter
+# ============================================================================
+
+
+class ChainReporter:
+    """Best-effort console renderer for chain steps.
+
+    Console failures must never turn a successful transform into a failure:
+    every public method traps rendering errors and disables further output.
+    """
+
+    def __init__(self, *, progress_interval: float = 1.0) -> None:
+        self._progress_interval = float(progress_interval)
+        self._console = Console()
+        self._enabled = True
+        self._progress_lock = threading.RLock()
+        self._progress_stop: threading.Event | None = None
+        self._progress_thread: threading.Thread | None = None
+        self._progress_started: float | None = None
+        self._progress_label: str | None = None
+        self._progress_operation: str | None = None
+        self._progress_status: str | None = None
+        self._progress_line_width = 0
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    def disable(self) -> None:
+        if not self._enabled:
+            return
+        self._enabled = False
+        self.stop_progress()
+
+    # ------------------------------------------------------------------
+    # Emission
+    # ------------------------------------------------------------------
+
+    def emit_scope(self, title: str, database: str, scope: Mapping[str, Any]) -> None:
+        report = Table(
+            title=Text(title, style="bold green"),
+            box=box.ROUNDED,
+            show_header=False,
+        )
+        report.add_column("Field", style="bold")
+        report.add_column("Value", overflow="fold")
+        report.add_row("Database", database)
+        report.add_row("Tables", format_scope_value(scope.get("tables", "all")))
+        report.add_row("Columns", format_scope_value(scope.get("columns", ())))
+        destination = scope.get("destination")
+        if destination:
+            report.add_row("Destination", str(destination))
+        self._emit(report)
+
+    def emit_summary(self, title: str, snapshot: Mapping[str, Any]) -> None:
+        report = self._new_report(title)
+        report.add_column("Table", overflow="fold")
+        report.add_column("Column", overflow="fold")
+        report.add_column("Type", overflow="fold")
+        report.add_column("Rows", justify="right")
+        report.add_column("Nulls", justify="right")
+        report.add_column("Approx unique", justify="right")
+        report.add_column("Range", overflow="fold")
+        for table, values in snapshot.get("tables", {}).items():
+            profiles = values.get("target_columns", {})
+            if not profiles:
+                report.add_row(
+                    table,
+                    "—",
+                    "—",
+                    format_value(values.get("row_count")),
+                    "—",
+                    "—",
+                    "—",
+                )
+                continue
+            for column, profile in profiles.items():
+                report.add_row(
+                    table,
+                    column,
+                    format_value(profile.get("type")),
+                    format_value(values.get("row_count")),
+                    format_nullity(profile.get("null_count"), profile.get("null_percentage")),
+                    format_value(profile.get("approx_unique")),
+                    format_profile_range(profile) or "—",
+                )
+        self._emit(report)
+
+    def emit_comparison(
+        self,
+        title: str,
+        before: Mapping[str, Any],
+        after: Mapping[str, Any],
+        comparison: Mapping[str, Any],
+    ) -> None:
+        tables_report = self._new_report(f"{title} · TABLES")
+        for heading in ("Table", "State", "Rows", "Columns", "Schema"):
+            tables_report.add_column(heading, overflow="fold")
+
+        before_tables = before.get("tables", {})
+        after_tables = after.get("tables", {})
+        table_comparisons = comparison.get("tables", {})
+        column_rows: list[dict[str, str]] = []
+        if not table_comparisons:
+            tables_report.add_row(
+                "database",
+                pair_cell(snapshot_status(before), snapshot_status(after)),
+                "—",
+                "—",
+                "—",
+            )
+        for table, values in table_comparisons.items():
+            old_table = before_tables.get(table, {"exists": False})
+            new_table = after_tables.get(table, {"exists": False})
+            state = str(values["state"])
+            tables_report.add_row(
+                table,
+                state,
+                numeric_cell(old_table.get("row_count"), new_table.get("row_count")),
+                numeric_cell(old_table.get("column_count"), new_table.get("column_count")),
+                schema_cell(values) if state == "retained" else "—",
+            )
+            old_profiles = old_table.get("target_columns", {})
+            new_profiles = new_table.get("target_columns", {})
+            for column in dict.fromkeys((*old_profiles, *new_profiles)):
+                column_values = values.get("target_columns", {}).get(column, {})
+                column_state = str(
+                    column_values.get("state", state if state != "retained" else "—")
+                )
+                old_profile = old_profiles.get(column)
+                new_profile = new_profiles.get(column)
+                column_rows.append(
+                    {
+                        "table": table,
+                        "column": column,
+                        "state": column_state,
+                        "type": pair_cell(
+                            (old_profile or {}).get("type"),
+                            (new_profile or {}).get("type"),
+                        ),
+                        "nullity": nullity_cell(old_profile, new_profile),
+                        "unique": numeric_cell(
+                            (old_profile or {}).get("approx_unique"),
+                            (new_profile or {}).get("approx_unique"),
+                        ),
+                        "range": pair_cell(
+                            format_profile_range(old_profile),
+                            format_profile_range(new_profile),
+                        ),
+                        "content": content_cell(column_values.get("content_changed")),
+                    }
+                )
+        self._emit(tables_report)
+        if not column_rows:
+            return
+
+        quality_report = self._new_report(f"{title} · COLUMNS · QUALITY")
+        for heading in ("Table", "Column", "State", "Type", "Nullity"):
+            quality_report.add_column(heading, overflow="fold")
+        for row in column_rows:
+            quality_report.add_row(
+                row["table"],
+                row["column"],
+                row["state"],
+                row["type"],
+                row["nullity"],
+            )
+        self._emit(quality_report)
+
+        distribution_report = self._new_report(f"{title} · COLUMNS · DISTRIBUTION")
+        for heading in ("Table", "Column", "Approx unique", "Range", "Content"):
+            distribution_report.add_column(heading, overflow="fold")
+        for row in column_rows:
+            distribution_report.add_row(
+                row["table"],
+                row["column"],
+                row["unique"],
+                row["range"],
+                row["content"],
+            )
+        self._emit(distribution_report)
+
+    def emit_error(self, title: str, error: Exception) -> None:
+        report = Table(
+            title=Text(title, style="bold red"),
+            box=box.ROUNDED,
+            show_header=False,
+        )
+        report.add_column("Field", style="bold")
+        report.add_column("Value", overflow="fold")
+        report.add_row("Exception", type(error).__name__)
+        report.add_row("Message", first_line(error))
+        self._emit(report)
+
+    # ------------------------------------------------------------------
+    # Progress line
+    # ------------------------------------------------------------------
+
+    def start_progress(self, step_label: str, operation: str, status: str) -> None:
+        if not self._enabled:
+            return
+        stop = threading.Event()
+        self._progress_stop = stop
+        self._progress_started = perf_counter()
+        self._progress_label = step_label
+        self._progress_operation = operation
+        self._progress_status = status
+
+        def refresh_progress() -> None:
+            while not stop.wait(self._progress_interval):
+                self._write_progress_line()
+
+        progress_thread = threading.Thread(
+            target=refresh_progress,
+            name=f"kkbox-{step_label}-{operation}-progress",
+            daemon=True,
+        )
+        self._progress_thread = progress_thread
+        try:
+            self._write_progress_line()
+            progress_thread.start()
+        except Exception:  # noqa: BLE001
+            self.disable()
+
+    def update_progress(self, status: str) -> None:
+        if self._progress_thread is None:
+            return
+        self._progress_status = status
+        self._write_progress_line()
+
+    def finish_progress(self, status: str) -> None:
+        stop = self._progress_stop
+        progress_thread = self._progress_thread
+        if stop is None or progress_thread is None:
+            return
+        stop.set()
+        if progress_thread.is_alive():
+            progress_thread.join()
+        self._progress_status = status
+        try:
+            self._write_progress_line(final=True)
+        except Exception:  # noqa: BLE001
+            self._enabled = False
+        finally:
+            self._clear_progress_state()
+
+    def stop_progress(self) -> None:
+        stop = self._progress_stop
+        progress_thread = self._progress_thread
+        if stop is None or progress_thread is None:
+            return
+        stop.set()
+        if progress_thread.is_alive() and progress_thread is not threading.current_thread():
+            progress_thread.join()
+        try:
+            with self._progress_lock:
+                self._clear_progress_line()
+                self._console.file.write("\n")
+                self._console.file.flush()
+        except Exception:  # noqa: BLE001
+            self._enabled = False
+        finally:
+            self._clear_progress_state()
+
+    # ------------------------------------------------------------------
+    # Internals
+    # ------------------------------------------------------------------
+
+    def _new_report(self, title: str) -> Table:
+        return Table(
+            title=Text(title, style="bold cyan"),
+            box=box.ROUNDED,
+            header_style="bold",
+            min_width=min(self._console.width, cell_len(title) + 4),
+        )
+
+    def _emit(self, renderable: Any) -> None:
+        if not self._enabled:
+            return
+        try:
+            with self._progress_lock:
+                progress_active = self._progress_thread is not None
+                if progress_active:
+                    self._clear_progress_line()
+                self._console.print(renderable)
+                if progress_active:
+                    self._write_progress_line_locked()
+        except Exception:  # noqa: BLE001
+            self.disable()
+
+    def _write_progress_line(self, *, final: bool = False) -> None:
+        if not self._enabled:
+            return
+        try:
+            with self._progress_lock:
+                self._write_progress_line_locked(final=final)
+        except Exception:  # noqa: BLE001
+            self.disable()
+
+    def _write_progress_line_locked(self, *, final: bool = False) -> None:
+        if self._progress_started is None:
+            return
+        elapsed = perf_counter() - self._progress_started
+        title = f"{self._progress_label} · {self._progress_operation}"
+        if final:
+            title = f"{title} · END"
+        line = f"{title} │ {self._progress_status} │ elapsed {format_elapsed(elapsed)}"
+        width = cell_len(line)
+        padding = " " * max(0, self._progress_line_width - width)
+        self._console.file.write(f"\r{line}{padding}")
+        if final:
+            self._console.file.write("\n")
+        self._console.file.flush()
+        self._progress_line_width = width
+
+    def _clear_progress_line(self) -> None:
+        self._console.file.write(f"\r{' ' * self._progress_line_width}\r")
+        self._console.file.flush()
+
+    def _clear_progress_state(self) -> None:
+        self._progress_stop = None
+        self._progress_thread = None
+        self._progress_started = None
+        self._progress_label = None
+        self._progress_operation = None
+        self._progress_status = None
+        self._progress_line_width = 0
+
+
+__all__ = [
+    "ChainReporter",
+    "compare_snapshots",
+    "content_cell",
+    "first_line",
+    "format_elapsed",
+    "format_nullity",
+    "format_percentage",
+    "format_profile_range",
+    "format_scope_value",
+    "format_value",
+    "is_string_type",
+    "nullity_cell",
+    "numeric_cell",
+    "pair_cell",
+    "schema_cell",
+    "snapshot_status",
+]

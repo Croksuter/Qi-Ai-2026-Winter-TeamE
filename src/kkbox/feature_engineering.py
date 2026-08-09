@@ -3,44 +3,25 @@
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, Self
 from uuid import uuid4
 
-import duckdb
-
 from kkbox._legacy.feature_steps import FeatureValidationError
-from kkbox.transforms import DuckDBTransformer, DuckDBTransformError, _observed
-
-_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+from kkbox.domain_transforms import KKBoxTransformer
+from kkbox.transforms import DuckDBTransformError, _observed
 
 
 class FeatureEngineeringError(DuckDBTransformError):
     """Raised when a feature step cannot satisfy its table contract."""
 
 
-class FeatureEngineer(DuckDBTransformer):
+class FeatureEngineer(KKBoxTransformer):
     """Compose reusable table, callable, filter, map, and export operations."""
 
     error_type = FeatureEngineeringError
     protected_columns = frozenset({"user_id"})
-
-    def __init__(
-        self,
-        db_path: str | Path,
-        *,
-        log_steps: bool = True,
-        profile_columns: bool = True,
-        progress_interval: float = 1.0,
-    ) -> None:
-        super().__init__(
-            db_path,
-            log_steps=log_steps,
-            profile_columns=profile_columns,
-            progress_interval=progress_interval,
-        )
 
     @_observed
     def apply(
@@ -63,7 +44,7 @@ class FeatureEngineer(DuckDBTransformer):
         """
 
         if not callable(function):
-            raise FeatureEngineeringError("apply requires a callable function")
+            raise self._error("apply requires a callable function")
         required_tables = self._normalize_table_contract(requires)
         produced_tables = self._normalize_table_contract(produces)
         if reference_table is not None:
@@ -73,15 +54,15 @@ class FeatureEngineer(DuckDBTransformer):
                 reference_table,
             )
         if reference_table is not None and key is None:
-            raise FeatureEngineeringError("reference_table requires a key")
+            raise self._error("reference_table requires a key")
         if key is not None and not produced_tables:
-            raise FeatureEngineeringError("key validation requires produced tables")
+            raise self._error("key validation requires produced tables")
         if key is not None:
             self._quote_identifier(key)
 
         arguments = dict(kwargs or {})
         if "db_path" in arguments:
-            raise FeatureEngineeringError("apply kwargs cannot override db_path")
+            raise self._error("apply kwargs cannot override db_path")
         self._require_tables(required_tables)
         function(db_path=str(self.db_path), **arguments)
         self._require_tables(produced_tables, require_rows=require_rows)
@@ -116,9 +97,9 @@ class FeatureEngineer(DuckDBTransformer):
         try:
             if isinstance(predicate, str):
                 if not predicate.strip():
-                    raise FeatureEngineeringError("filter predicate must not be empty")
+                    raise self._error("filter predicate must not be empty")
                 if inputs is not None:
-                    raise FeatureEngineeringError("SQL filters do not accept callable inputs")
+                    raise self._error("SQL filters do not accept callable inputs")
                 expression = predicate
             elif callable(predicate):
                 columns = self._normalize_columns(inputs)
@@ -137,14 +118,14 @@ class FeatureEngineer(DuckDBTransformer):
                 arguments = ", ".join(self._quote_identifier(column) for column in columns)
                 expression = f"{self._quote_identifier(function_name)}({arguments})"
             else:
-                raise FeatureEngineeringError("filter predicate must be SQL or a callable")
+                raise self._error("filter predicate must be SQL or a callable")
 
             select_sql = f"SELECT * FROM {table_sql} WHERE ({expression})"
             self._replace_table(connection, table, select_sql, allow_empty=allow_empty)
-        except FeatureEngineeringError:
+        except DuckDBTransformError:
             raise
         except Exception as error:
-            raise FeatureEngineeringError(f"filter failed for {table}: {error}") from error
+            raise self._error(f"filter failed for {table}: {error}") from error
         finally:
             connection.close()
 
@@ -171,11 +152,11 @@ class FeatureEngineer(DuckDBTransformer):
 
         if tables is not None or cols is not None or func is not None:
             if feature is not None or mapper is not None or return_type is not None:
-                raise FeatureEngineeringError(
+                raise self._error(
                     "single-feature and tables/cols map arguments cannot be mixed"
                 )
             if cols is None or func is None:
-                raise FeatureEngineeringError("batch map requires cols and func")
+                raise self._error("batch map requires cols and func")
             return self.map_columns(
                 tables="all" if tables is None else tables,
                 cols=cols,
@@ -187,7 +168,7 @@ class FeatureEngineer(DuckDBTransformer):
             )
 
         if feature is None or mapper is None or inputs is None or return_type is None:
-            raise FeatureEngineeringError(
+            raise self._error(
                 "single-feature map requires feature, mapper, inputs, and return_type"
             )
         overwrite = False if overwrite is None else overwrite
@@ -202,9 +183,9 @@ class FeatureEngineer(DuckDBTransformer):
             schema = self._table_schema(connection, table)
             self._require_columns(schema, columns, table)
             if feature == "user_id":
-                raise FeatureEngineeringError("the user_id key cannot be mapped or overwritten")
+                raise self._error("the user_id key cannot be mapped or overwritten")
             if feature in schema and not overwrite:
-                raise FeatureEngineeringError(
+                raise self._error(
                     f"feature already exists in {table}: {feature}; pass overwrite=True"
                 )
             self._validate_null_handling(null_handling)
@@ -230,10 +211,10 @@ class FeatureEngineer(DuckDBTransformer):
                 f"SELECT {select_list} FROM {table_sql}",
                 expected_rows=source_rows,
             )
-        except FeatureEngineeringError:
+        except DuckDBTransformError:
             raise
         except Exception as error:
-            raise FeatureEngineeringError(f"map failed for {table}.{feature}: {error}") from error
+            raise self._error(f"map failed for {table}.{feature}: {error}") from error
         finally:
             connection.close()
 
@@ -253,12 +234,12 @@ class FeatureEngineer(DuckDBTransformer):
 
         if db_path is not None:
             if output_path is not None:
-                raise FeatureEngineeringError(
+                raise self._error(
                     "choose either a Parquet output_path or database db_path"
                 )
             return self.export_database(db_path, overwrite=overwrite)
         if output_path is None:
-            raise FeatureEngineeringError("Parquet export requires output_path")
+            raise self._error("Parquet export requires output_path")
 
         self._require_tables((table,))
         destination = Path(output_path)
@@ -342,38 +323,9 @@ class FeatureEngineer(DuckDBTransformer):
             }
         return super()._operation_scope(operation, arguments)
 
-    def _replace_table(
-        self,
-        connection: duckdb.DuckDBPyConnection,
-        table: str,
-        select_sql: str,
-        *,
-        expected_rows: int | None = None,
-        allow_empty: bool = False,
-    ) -> int:
-        table_sql = self._quote_identifier(table)
-        staging = f"__kkbox_transform_{uuid4().hex}"
-        staging_sql = self._quote_identifier(staging)
-        connection.execute("BEGIN TRANSACTION")
-        try:
-            connection.execute(f"CREATE TABLE {staging_sql} AS {select_sql}")
-            row_count = connection.execute(f"SELECT count(*) FROM {staging_sql}").fetchone()[0]
-            if not allow_empty and row_count == 0:
-                raise FeatureEngineeringError(f"transform produced an empty table: {table}")
-            if expected_rows is not None and row_count != expected_rows:
-                raise FeatureEngineeringError(
-                    f"map changed row count for {table}: expected={expected_rows}, actual={row_count}"
-                )
-            connection.execute(f"DROP TABLE {table_sql}")
-            connection.execute(f"ALTER TABLE {staging_sql} RENAME TO {table_sql}")
-            connection.execute("COMMIT")
-        except Exception:
-            connection.execute("ROLLBACK")
-            raise
-        return row_count
-
-    @staticmethod
+    @classmethod
     def _normalize_table_contract(
+        cls,
         tables: str | Sequence[str] | object,
     ) -> tuple[str, ...]:
         if isinstance(tables, str):
@@ -381,14 +333,15 @@ class FeatureEngineer(DuckDBTransformer):
         elif isinstance(tables, Sequence):
             normalized = tuple(str(table) for table in tables)
         else:
-            raise FeatureEngineeringError("table contract must be a name or sequence")
-        normalized = FeatureEngineer._deduplicate_names(*normalized)
+            raise cls.error_type("table contract must be a name or sequence")
+        normalized = cls._deduplicate_names(*normalized)
         for table in normalized:
-            FeatureEngineer._quote_identifier(table)
+            cls._quote_identifier(table)
         return normalized
 
-    @staticmethod
+    @classmethod
     def _normalize_columns(
+        cls,
         columns: str | tuple[str, ...] | list[str] | None,
     ) -> tuple[str, ...]:
         if isinstance(columns, str):
@@ -398,60 +351,10 @@ class FeatureEngineer(DuckDBTransformer):
         else:
             normalized = tuple(columns)
         if not normalized:
-            raise FeatureEngineeringError("callable transform requires at least one input column")
+            raise cls.error_type("callable transform requires at least one input column")
         for column in normalized:
-            FeatureEngineer._quote_identifier(column)
+            cls._quote_identifier(column)
         return normalized
-
-    @staticmethod
-    def _quote_identifier(identifier: str) -> str:
-        if not _IDENTIFIER.fullmatch(identifier):
-            raise FeatureEngineeringError(f"invalid SQL identifier: {identifier!r}")
-        return f'"{identifier}"'
-
-    @staticmethod
-    def _table_schema(
-        connection: duckdb.DuckDBPyConnection,
-        table: str,
-    ) -> dict[str, str]:
-        table_sql = FeatureEngineer._quote_identifier(table)
-        return {row[0]: row[1] for row in connection.execute(f"DESCRIBE {table_sql}").fetchall()}
-
-    @staticmethod
-    def _require_columns(
-        schema: dict[str, str],
-        columns: tuple[str, ...],
-        table: str,
-    ) -> None:
-        missing = sorted(set(columns) - schema.keys())
-        if missing:
-            raise FeatureEngineeringError(f"missing input columns in {table}: {missing}")
-
-    @staticmethod
-    def _validate_null_handling(value: str) -> None:
-        if value not in {"default", "special"}:
-            raise FeatureEngineeringError("null_handling must be either 'default' or 'special'")
-
-    def _require_tables(self, tables: tuple[str, ...], *, require_rows: bool = False) -> None:
-        if not self.db_path.is_file():
-            raise FeatureEngineeringError(f"feature database does not exist: {self.db_path}")
-
-        connection = duckdb.connect(str(self.db_path), read_only=True)
-        try:
-            existing = {row[0] for row in connection.execute("SHOW TABLES").fetchall()}
-            missing = sorted(set(tables) - existing)
-            if missing:
-                raise FeatureEngineeringError(f"missing required feature tables: {missing}")
-            if require_rows:
-                empty = [
-                    table
-                    for table in tables
-                    if connection.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0] == 0
-                ]
-                if empty:
-                    raise FeatureEngineeringError(f"feature step produced empty tables: {empty}")
-        finally:
-            connection.close()
 
     def _assert_key_grain(
         self,
@@ -463,7 +366,7 @@ class FeatureEngineer(DuckDBTransformer):
 
         table_sql = self._quote_identifier(table)
         key_sql = self._quote_identifier(key)
-        connection = duckdb.connect(str(self.db_path), read_only=True)
+        connection = self._connect(read_only=True)
         try:
             row_count, unique_keys, null_keys = connection.execute(
                 f"SELECT count(*), count(DISTINCT {key_sql}), "
@@ -494,7 +397,7 @@ class FeatureEngineer(DuckDBTransformer):
             or unique_keys != reference_keys
             or has_set_difference
         ):
-            raise FeatureEngineeringError(
+            raise self._error(
                 f"key grain failed for {table}.{key}: rows={row_count}, "
                 f"unique_keys={unique_keys}, null_keys={null_keys}, "
                 f"reference_keys={reference_keys}, "
