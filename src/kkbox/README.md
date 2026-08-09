@@ -184,6 +184,20 @@ with FeatureEngineer(src) as engineer:
 | `—` | 해당 없음 / 측정 안 함 (변화 없음이 아니다) |
 | `changed` / `same` | 값 fingerprint 비교 결과 |
 
+**사라진 대상은 State만 남는다.** 테이블이나 컬럼의 State가 `removed`/`missing`이면 Rows,
+Columns, Schema, Type, Nullity, Approx unique, Range, Content가 전부 `—`가 된다. State 칸이
+이미 전부를 말하고 있는데 `650,419 → —` 같은 반쪽 전이를 남기면 데이터처럼 읽히기 때문이다.
+`created`는 그대로 값을 보여준다 — 새로 생긴 값은 실제 정보다.
+
+```text
+╭─────────┬──────────┬───────┬─────────┬────────╮
+│ Table   │ State    │ Rows  │ Columns │ Schema │
+├─────────┼──────────┼───────┼─────────┼────────┤
+│ gone    │ removed  │ —     │ —       │ —      │
+│ keep    │ retained │ 2     │ 2       │ none   │
+╰─────────┴──────────┴───────┴─────────┴────────╯
+```
+
 ---
 
 ## 3. 관계 연산

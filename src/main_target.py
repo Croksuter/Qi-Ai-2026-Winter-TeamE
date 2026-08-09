@@ -16,6 +16,7 @@ WORK_DIR = DATA_DIR / "work"
         preserve_order=True,
         threads=8,
         desc="work on a disposable copy of the canonical raw database",
+        memory_limit="4GB",
     )
     .concat_tables(
         ("train", "train_v2"),

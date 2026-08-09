@@ -449,6 +449,40 @@ def test_console_failure_does_not_abort_or_mask_transform(tmp_path, monkeypatch)
 # ============================================================================
 
 
+def test_removed_relations_report_only_their_state(tmp_path, capsys) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(
+        db_path,
+        "CREATE TABLE keep AS SELECT * FROM (VALUES (1), (2)) rows(user_id); "
+        "CREATE TABLE gone AS SELECT * FROM (VALUES (1, 10), (2, 20)) rows(user_id, score)",
+    )
+    engineer = FeatureEngineer(db_path).set()
+
+    engineer.sql("DROP TABLE gone")
+    capsys.readouterr()
+    engineer.summary()
+
+    lines = capsys.readouterr().out.splitlines()
+    removed = [line for line in lines if "gone" in line and "removed" in line]
+    assert removed, "expected the dropped table and its columns to be reported"
+    for line in removed:
+        cells = [cell.strip() for cell in line.strip("│ ").split("│")]
+        # Only Table, Column, and State carry text; every metric collapses to an em dash.
+        assert all(cell in {"gone", "removed", "user_id", "score", "—"} for cell in cells), line
+        assert "—" in cells
+        assert "→" not in line
+
+    assert any("keep" in line and "retained" in line for line in lines)
+    engineer.close()
+
+
+def test_gone_states_are_the_ones_that_no_longer_exist() -> None:
+    assert observability.is_gone("removed") is True
+    assert observability.is_gone("missing") is True
+    assert observability.is_gone("created") is False
+    assert observability.is_gone("retained") is False
+
+
 def test_cell_formatters_reserve_delta_for_numeric_changes() -> None:
     assert observability.numeric_cell(10, 13) == "10 ――(Δ +3)――→ 13"
     assert observability.numeric_cell(5, 5) == "5"

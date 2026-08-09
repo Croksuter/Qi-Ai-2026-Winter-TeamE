@@ -124,6 +124,16 @@ def compare_snapshots(
 # ============================================================================
 
 
+def is_gone(state: str) -> bool:
+    """Whether a table or column no longer exists once the step has run.
+
+    Its metric cells render as ``—``: the State column already carries the
+    whole story, and a half transition like ``650,419 → —`` reads as data.
+    """
+
+    return state in {"removed", "missing"}
+
+
 def is_string_type(type_name: Any) -> bool:
     normalized = str(type_name or "").strip().upper()
     return normalized.startswith(("VARCHAR", "CHAR", "TEXT", "STRING"))
@@ -386,11 +396,14 @@ class ChainReporter:
             old_table = before_tables.get(table, {"exists": False})
             new_table = after_tables.get(table, {"exists": False})
             state = str(values["state"])
+            gone = is_gone(state)
             tables_report.add_row(
                 table,
                 state,
-                numeric_cell(old_table.get("row_count"), new_table.get("row_count")),
-                numeric_cell(old_table.get("column_count"), new_table.get("column_count")),
+                "—" if gone else numeric_cell(old_table.get("row_count"), new_table.get("row_count")),
+                "—"
+                if gone
+                else numeric_cell(old_table.get("column_count"), new_table.get("column_count")),
                 schema_cell(values) if state == "retained" else "—",
             )
             old_profiles = old_table.get("target_columns", {})
@@ -402,21 +415,28 @@ class ChainReporter:
                 )
                 old_profile = old_profiles.get(column)
                 new_profile = new_profiles.get(column)
+                column_gone = is_gone(column_state)
                 column_rows.append(
                     {
                         "table": table,
                         "column": column,
                         "state": column_state,
-                        "type": pair_cell(
+                        "type": "—"
+                        if column_gone
+                        else pair_cell(
                             (old_profile or {}).get("type"),
                             (new_profile or {}).get("type"),
                         ),
-                        "nullity": nullity_cell(old_profile, new_profile),
-                        "unique": numeric_cell(
+                        "nullity": "—" if column_gone else nullity_cell(old_profile, new_profile),
+                        "unique": "—"
+                        if column_gone
+                        else numeric_cell(
                             (old_profile or {}).get("approx_unique"),
                             (new_profile or {}).get("approx_unique"),
                         ),
-                        "range": pair_cell(
+                        "range": "—"
+                        if column_gone
+                        else pair_cell(
                             format_profile_range(old_profile),
                             format_profile_range(new_profile),
                         ),
@@ -612,6 +632,7 @@ __all__ = [
     "format_profile_range",
     "format_scope_value",
     "format_value",
+    "is_gone",
     "is_string_type",
     "nullity_cell",
     "numeric_cell",
