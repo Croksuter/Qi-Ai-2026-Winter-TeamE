@@ -16,7 +16,7 @@ Formatting rules:
 from __future__ import annotations
 
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from time import perf_counter
 from typing import Any
 
@@ -134,6 +134,16 @@ def is_gone(state: str) -> bool:
     return state in {"removed", "missing"}
 
 
+def is_new(state: str) -> bool:
+    """Whether a table or column exists only after the step.
+
+    There is nothing to transition from, so its metric cells show the new
+    value alone rather than ``— → 650,419``.
+    """
+
+    return state == "created"
+
+
 def is_string_type(type_name: Any) -> bool:
     normalized = str(type_name or "").strip().upper()
     return normalized.startswith(("VARCHAR", "CHAR", "TEXT", "STRING"))
@@ -233,6 +243,27 @@ def nullity_cell(
         )
         return f"{old_text} ――(Δ {new_count - old_count:+,}; {percentage_delta})――→ {new_text}"
     return f"{old_text} → {new_text}"
+
+
+def transition_cell(
+    state: str,
+    before: Any,
+    after: Any,
+    *,
+    pair: Callable[[Any, Any], str] = numeric_cell,
+    single: Callable[[Any], str] = format_value,
+) -> str:
+    """Render one metric cell according to what survived the step.
+
+    A relation that is gone reports nothing, a new one reports its value
+    alone, and a retained one reports the transition via ``pair``.
+    """
+
+    if is_gone(state):
+        return "—"
+    if is_new(state):
+        return single(after)
+    return pair(before, after)
 
 
 def content_cell(changed: Any) -> str:
@@ -396,14 +427,19 @@ class ChainReporter:
             old_table = before_tables.get(table, {"exists": False})
             new_table = after_tables.get(table, {"exists": False})
             state = str(values["state"])
-            gone = is_gone(state)
             tables_report.add_row(
                 table,
                 state,
-                "—" if gone else numeric_cell(old_table.get("row_count"), new_table.get("row_count")),
-                "—"
-                if gone
-                else numeric_cell(old_table.get("column_count"), new_table.get("column_count")),
+                transition_cell(
+                    state,
+                    old_table.get("row_count"),
+                    new_table.get("row_count"),
+                ),
+                transition_cell(
+                    state,
+                    old_table.get("column_count"),
+                    new_table.get("column_count"),
+                ),
                 schema_cell(values) if state == "retained" else "—",
             )
             old_profiles = old_table.get("target_columns", {})
@@ -413,32 +449,43 @@ class ChainReporter:
                 column_state = str(
                     column_values.get("state", state if state != "retained" else "—")
                 )
-                old_profile = old_profiles.get(column)
-                new_profile = new_profiles.get(column)
-                column_gone = is_gone(column_state)
+                old_profile = old_profiles.get(column) or {}
+                new_profile = new_profiles.get(column) or {}
                 column_rows.append(
                     {
                         "table": table,
                         "column": column,
                         "state": column_state,
-                        "type": "—"
-                        if column_gone
-                        else pair_cell(
-                            (old_profile or {}).get("type"),
-                            (new_profile or {}).get("type"),
+                        "type": transition_cell(
+                            column_state,
+                            old_profile.get("type"),
+                            new_profile.get("type"),
+                            pair=pair_cell,
                         ),
-                        "nullity": "—" if column_gone else nullity_cell(old_profile, new_profile),
-                        "unique": "—"
-                        if column_gone
-                        else numeric_cell(
-                            (old_profile or {}).get("approx_unique"),
-                            (new_profile or {}).get("approx_unique"),
+                        "nullity": transition_cell(
+                            column_state,
+                            old_profile,
+                            new_profile,
+                            pair=nullity_cell,
+                            single=lambda profile: format_nullity(
+                                profile.get("null_count"),
+                                profile.get("null_percentage"),
+                            ),
                         ),
-                        "range": "—"
-                        if column_gone
-                        else pair_cell(
-                            format_profile_range(old_profile),
-                            format_profile_range(new_profile),
+                        "unique": transition_cell(
+                            column_state,
+                            old_profile.get("approx_unique"),
+                            new_profile.get("approx_unique"),
+                        ),
+                        "range": transition_cell(
+                            column_state,
+                            old_profile,
+                            new_profile,
+                            pair=lambda old, new: pair_cell(
+                                format_profile_range(old),
+                                format_profile_range(new),
+                            ),
+                            single=lambda profile: format_profile_range(profile) or "—",
                         ),
                         "content": content_cell(column_values.get("content_changed")),
                     }
@@ -633,10 +680,12 @@ __all__ = [
     "format_scope_value",
     "format_value",
     "is_gone",
+    "is_new",
     "is_string_type",
     "nullity_cell",
     "numeric_cell",
     "pair_cell",
     "schema_cell",
     "snapshot_status",
+    "transition_cell",
 ]

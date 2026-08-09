@@ -449,7 +449,7 @@ def test_console_failure_does_not_abort_or_mask_transform(tmp_path, monkeypatch)
 # ============================================================================
 
 
-def test_removed_relations_report_only_their_state(tmp_path, capsys) -> None:
+def test_each_relation_state_reports_only_what_it_can(tmp_path, capsys) -> None:
     db_path = tmp_path / "work.duckdb"
     _execute(
         db_path,
@@ -459,10 +459,12 @@ def test_removed_relations_report_only_their_state(tmp_path, capsys) -> None:
     engineer = FeatureEngineer(db_path).set()
 
     engineer.sql("DROP TABLE gone")
+    engineer.sql("CREATE TABLE fresh AS SELECT * FROM (VALUES (1), (2), (3)) rows(user_id)")
     capsys.readouterr()
     engineer.summary()
 
     lines = capsys.readouterr().out.splitlines()
+
     removed = [line for line in lines if "gone" in line and "removed" in line]
     assert removed, "expected the dropped table and its columns to be reported"
     for line in removed:
@@ -470,17 +472,31 @@ def test_removed_relations_report_only_their_state(tmp_path, capsys) -> None:
         # Only Table, Column, and State carry text; every metric collapses to an em dash.
         assert all(cell in {"gone", "removed", "user_id", "score", "—"} for cell in cells), line
         assert "—" in cells
-        assert "→" not in line
+
+    created = [line for line in lines if "fresh" in line and "created" in line]
+    assert created, "expected the new table and its column to be reported"
+    for line in created:
+        assert "→" not in line, line
+    assert any("created" in line and "3" in line for line in created)
 
     assert any("keep" in line and "retained" in line for line in lines)
     engineer.close()
 
 
-def test_gone_states_are_the_ones_that_no_longer_exist() -> None:
+def test_state_decides_how_a_metric_cell_renders() -> None:
     assert observability.is_gone("removed") is True
     assert observability.is_gone("missing") is True
     assert observability.is_gone("created") is False
-    assert observability.is_gone("retained") is False
+    assert observability.is_new("created") is True
+    assert observability.is_new("retained") is False
+
+    assert observability.transition_cell("removed", 10, None) == "—"
+    assert observability.transition_cell("created", None, 650_419) == "650,419"
+    assert observability.transition_cell("retained", 10, 13) == "10 ――(Δ +3)――→ 13"
+    assert (
+        observability.transition_cell("created", None, "BIGINT", pair=observability.pair_cell)
+        == "BIGINT"
+    )
 
 
 def test_cell_formatters_reserve_delta_for_numeric_changes() -> None:
