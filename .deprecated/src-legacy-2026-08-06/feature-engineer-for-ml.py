@@ -9,7 +9,7 @@ Phase 1: 사전 테이블 생성
     3. user_logs_filtered - 멤버십 기간 내 로그
 
 Phase 2: Feature 계산
-    4. user_logs_features (21개)
+    4. user_logs_features (22개)
     5. transactions_features (8개)
     6. members_features (2개)
 
@@ -55,6 +55,7 @@ def _get_row_count(con: duckdb.DuckDBPyConnection, table_name: str) -> int:
     """기존 연결을 사용하여 테이블 행 수를 반환합니다."""
     return con.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()[0]
 
+
 # ============================================================================
 # 로깅 설정
 # ============================================================================
@@ -66,9 +67,94 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+class FeatureValidationError(RuntimeError):
+    """ML feature 계약을 만족하지 못했을 때 발생합니다."""
+
+
+EXPECTED_ML_FEATURE_COLUMNS = (
+    "user_id",
+    "is_churn",
+    "num_25_avg",
+    "num_50_avg",
+    "num_75_avg",
+    "num_985_avg",
+    "num_100_avg",
+    "num_unq_avg",
+    "total_hours_avg",
+    "log_term_min",
+    "log_term_max",
+    "log_term_avg",
+    "log_term_median",
+    "log_days_ratio",
+    "week_day_ratio",
+    "log_acc",
+    "max_ratio",
+    "log_std",
+    "week_1",
+    "week_2",
+    "week_3",
+    "week_4",
+    "num_25_ratio",
+    "num_100_ratio",
+    "payment_plan_months",
+    "last_is_cancel",
+    "last_is_auto_renew",
+    "payment_method_id",
+    "membership_months",
+    "tx_seq_length",
+    "cancel_exist",
+    "had_churn",
+    "registration_dur",
+    "actual_plan_months",
+)
+
+RATIO_FEATURE_COLUMNS = (
+    "log_days_ratio",
+    "week_day_ratio",
+    "log_acc",
+    "max_ratio",
+    "num_25_ratio",
+    "num_100_ratio",
+)
+
+BINARY_FEATURE_COLUMNS = (
+    "is_churn",
+    "last_is_cancel",
+    "last_is_auto_renew",
+    "cancel_exist",
+    "had_churn",
+)
+
+NONNEGATIVE_FEATURE_COLUMNS = (
+    "num_25_avg",
+    "num_50_avg",
+    "num_75_avg",
+    "num_985_avg",
+    "num_100_avg",
+    "num_unq_avg",
+    "total_hours_avg",
+    "log_term_min",
+    "log_term_max",
+    "log_term_avg",
+    "log_term_median",
+    "log_std",
+    "week_1",
+    "week_2",
+    "week_3",
+    "week_4",
+    "payment_plan_months",
+    "payment_method_id",
+    "membership_months",
+    "tx_seq_length",
+    "registration_dur",
+    "actual_plan_months",
+)
+
+
 # ============================================================================
 # Phase 1: 사전 테이블 생성
 # ============================================================================
+
 
 # ============================================================================
 # 1.1 user_last_txn 생성
@@ -121,16 +207,28 @@ def create_user_last_txn(
         t.is_cancel AS last_is_cancel,
         t.payment_method_id,
         t.is_auto_renew,
-        -- 직전 멤버십 갱신 기간 (days)
-        m.last_expire_date - t.transaction_date AS membership_period,
-        -- user_logs 조회 범위
-        t.transaction_date AS log_start_date,
+        -- cancel은 구독 시작 거래가 아니므로 직전 유효 거래(pp_tx)를 사용
+        m.last_expire_date - CASE
+            WHEN t.is_cancel = 1 AND pp.transaction_date IS NOT NULL
+                THEN pp.transaction_date
+            ELSE t.transaction_date
+        END AS membership_period,
+        -- user_logs 조회 범위도 동일한 유효 거래일부터 시작
+        CASE
+            WHEN t.is_cancel = 1 AND pp.transaction_date IS NOT NULL
+                THEN pp.transaction_date
+            ELSE t.transaction_date
+        END AS log_start_date,
         m.last_expire_date AS log_end_date
     FROM {members_table} m
     JOIN {transactions_table} t
         ON m.user_id = t.user_id
         AND m.last_seq_id = t.sequence_group_id
         AND m.p_tx_id = t.sequence_id
+    LEFT JOIN {transactions_table} pp
+        ON m.user_id = pp.user_id
+        AND m.last_seq_id = pp.sequence_group_id
+        AND m.pp_tx_id = pp.sequence_id
     WHERE m.last_expire_date IS NOT NULL
     """
 
@@ -313,7 +411,9 @@ def create_user_logs_filtered(
         logger.info(f"  생성 완료: {row_count:,} 행")
 
         # 유저 수 확인
-        user_count = con.execute(f"SELECT COUNT(DISTINCT user_id) FROM {target_table}").fetchone()[0]
+        user_count = con.execute(f"SELECT COUNT(DISTINCT user_id) FROM {target_table}").fetchone()[
+            0
+        ]
         logger.info(f"  유저 수: {user_count:,}")
 
     con.close()
@@ -324,8 +424,9 @@ def create_user_logs_filtered(
 # Phase 2: Feature 계산
 # ============================================================================
 
+
 # ============================================================================
-# 2.1 user_logs_features 생성 (21개)
+# 2.1 user_logs_features 생성 (22개)
 # ============================================================================
 def create_user_logs_features(
     db_path: str,
@@ -335,7 +436,7 @@ def create_user_logs_features(
     dry_run: bool = False,
 ) -> None:
     """
-    user_logs 기반 피처 21개를 생성합니다.
+    user_logs 기반 피처 22개를 생성합니다.
 
     모든 유저(user_last_txn)를 base로 사용하여, 로그가 없는 유저는 0으로 채웁니다.
 
@@ -364,7 +465,7 @@ def create_user_logs_features(
         target_table: 생성할 테이블 이름
         dry_run: True면 실제 변경 없이 로그만 출력
     """
-    logger.info(f"=== {target_table} 생성 시작 (21개 피처) ===")
+    logger.info(f"=== {target_table} 생성 시작 (22개 피처) ===")
     if dry_run:
         logger.info("*** DRY RUN 모드 - 실제 변경 없음 ***")
 
@@ -465,7 +566,7 @@ def create_user_logs_features(
         SELECT
             user_id,
             DATE_TRUNC('week', date) AS week_start,
-            SUM(CASE WHEN DAYOFWEEK(date) BETWEEN 2 AND 6 THEN total_hours ELSE 0 END) AS weekday_hours,
+            SUM(CASE WHEN DAYOFWEEK(date) BETWEEN 1 AND 5 THEN total_hours ELSE 0 END) AS weekday_hours,
             SUM(total_hours) AS week_total_hours
         FROM {filtered_logs_table}
         GROUP BY user_id, DATE_TRUNC('week', date)
@@ -482,9 +583,9 @@ def create_user_logs_features(
     first_last AS (
         SELECT
             user_id,
-            SUM(CASE WHEN days_before_expire >= membership_period - 7
+            SUM(CASE WHEN days_before_expire > membership_period - 7
                      THEN total_hours ELSE 0 END) AS first_week_hours,
-            SUM(CASE WHEN days_before_expire < 7
+            SUM(CASE WHEN days_before_expire BETWEEN 1 AND 7
                      THEN total_hours ELSE 0 END) AS last_week_hours
         FROM {filtered_logs_table}
         GROUP BY user_id, membership_period
@@ -497,13 +598,16 @@ def create_user_logs_features(
     ),
 
     -- 최대 대비 비율
+    -- 만료일에 정렬된 7일 bucket. 분자와 분모가 같은 주 정의를 사용해야
+    -- max_ratio가 의미상 [0, 1] 범위를 유지한다.
     weekly_hours AS (
         SELECT
             user_id,
-            DATE_TRUNC('week', date) AS week_start,
+            FLOOR((days_before_expire - 1) / 7.0) AS week_index,
             SUM(total_hours) AS week_hours
         FROM {filtered_logs_table}
-        GROUP BY user_id, DATE_TRUNC('week', date)
+        WHERE days_before_expire >= 1
+        GROUP BY user_id, FLOOR((days_before_expire - 1) / 7.0)
     ),
     max_week AS (
         SELECT
@@ -515,7 +619,7 @@ def create_user_logs_features(
     last_week_hours_cte AS (
         SELECT
             user_id,
-            SUM(CASE WHEN days_before_expire < 7 THEN total_hours ELSE 0 END) AS last_week_hours
+            SUM(CASE WHEN days_before_expire BETWEEN 1 AND 7 THEN total_hours ELSE 0 END) AS last_week_hours
         FROM {filtered_logs_table}
         GROUP BY user_id
     ),
@@ -523,7 +627,8 @@ def create_user_logs_features(
         SELECT
             mw.user_id,
             CASE
-                WHEN mw.max_week_hours > 0 THEN lw.last_week_hours / mw.max_week_hours
+                WHEN mw.max_week_hours > 0
+                    THEN LEAST(lw.last_week_hours / mw.max_week_hours, 1.0)
                 ELSE 0
             END AS max_ratio
         FROM max_week mw
@@ -543,10 +648,10 @@ def create_user_logs_features(
     weekly_buckets AS (
         SELECT
             user_id,
-            SUM(CASE WHEN days_before_expire BETWEEN 0 AND 6 THEN total_hours ELSE 0 END) AS week_1,
-            SUM(CASE WHEN days_before_expire BETWEEN 7 AND 13 THEN total_hours ELSE 0 END) AS week_2,
-            SUM(CASE WHEN days_before_expire BETWEEN 14 AND 20 THEN total_hours ELSE 0 END) AS week_3,
-            SUM(CASE WHEN days_before_expire BETWEEN 21 AND 27 THEN total_hours ELSE 0 END) AS week_4
+            SUM(CASE WHEN days_before_expire BETWEEN 1 AND 7 THEN total_hours ELSE 0 END) AS week_1,
+            SUM(CASE WHEN days_before_expire BETWEEN 8 AND 14 THEN total_hours ELSE 0 END) AS week_2,
+            SUM(CASE WHEN days_before_expire BETWEEN 15 AND 21 THEN total_hours ELSE 0 END) AS week_3,
+            SUM(CASE WHEN days_before_expire BETWEEN 22 AND 28 THEN total_hours ELSE 0 END) AS week_4
         FROM {filtered_logs_table}
         GROUP BY user_id
     ),
@@ -750,7 +855,7 @@ def create_members_features(
     SELECT
         m.user_id,
         -- registration_dur: last_expire_date로부터 가입일까지의 개월 수
-        (m.last_expire_date - m.registration_init_time) / 30.0 AS registration_dur,
+        GREATEST((m.last_expire_date - m.registration_init_time) / 30.0, 0) AS registration_dur,
         -- actual_plan_months: p_tx cancel 여부에 따라 다르게 계산
         CASE
             WHEN p.is_cancel = 0
@@ -795,6 +900,7 @@ def create_members_features(
 # Phase 3: 통합 및 내보내기
 # ============================================================================
 
+
 # ============================================================================
 # 3.1 ml_features 테이블 생성
 # ============================================================================
@@ -810,8 +916,8 @@ def create_ml_features(
     """
     모든 피처를 통합한 ML 학습용 테이블을 생성합니다.
 
-    총 31개 피처:
-    - user_logs: 21개
+    총 32개 피처:
+    - user_logs: 22개
     - transactions: 8개
     - members: 2개
     + 타겟: is_churn
@@ -825,7 +931,7 @@ def create_ml_features(
         target_table: 생성할 테이블 이름
         dry_run: True면 실제 변경 없이 로그만 출력
     """
-    logger.info(f"=== {target_table} 생성 시작 (31개 피처 + 타겟) ===")
+    logger.info(f"=== {target_table} 생성 시작 (32개 피처 + 타겟) ===")
     if dry_run:
         logger.info("*** DRY RUN 모드 - 실제 변경 없음 ***")
 
@@ -838,7 +944,7 @@ def create_ml_features(
         m.user_id,
         m.is_churn,
 
-        -- user_logs 기반 (21개)
+        -- user_logs 기반 (22개)
         ul.num_25_avg,
         ul.num_50_avg,
         ul.num_75_avg,
@@ -963,73 +1069,93 @@ def validate_ml_features(
     db_path: str,
     table_name: str = "ml_features",
 ) -> None:
-    """
-    ml_features 테이블의 피처를 검증합니다.
-
-    검증 항목:
-    - 행 수 확인
-    - 컬럼 수 확인 (34개: user_id + is_churn + 32 features)
-    - is_churn 분포
-    - 각 피처의 NULL 비율
-    - 값 범위 확인 (months, hours 정규화 검증)
-
-    Args:
-        db_path: DuckDB 데이터베이스 경로
-        table_name: 검증할 테이블 이름
-    """
+    """ML feature의 스키마, grain, NULL, 유한성, 값 범위를 강제합니다."""
     logger.info(f"=== {table_name} 검증 시작 ===")
 
     con = duckdb.connect(db_path)
+    try:
+        description = con.execute(f"DESCRIBE {table_name}").fetchall()
+        columns = tuple(row[0] for row in description)
+        if columns != EXPECTED_ML_FEATURE_COLUMNS:
+            raise FeatureValidationError(
+                "ml_features schema mismatch; "
+                f"expected {EXPECTED_ML_FEATURE_COLUMNS!r}, found {columns!r}"
+            )
 
-    # 기본 통계
-    row_count = con.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()[0]
-    cols = [row[0] for row in con.execute(f"DESCRIBE {table_name}").fetchall()]
-    logger.info(f"  행 수: {row_count:,}")
-    logger.info(f"  컬럼 수: {len(cols)} (예상: 34)")
+        row_count, unique_users = con.execute(
+            f"SELECT COUNT(*), COUNT(DISTINCT user_id) FROM {table_name}"
+        ).fetchone()
+        if row_count == 0:
+            raise FeatureValidationError("ml_features is empty")
+        if row_count != unique_users:
+            raise FeatureValidationError(
+                "ml_features must contain exactly one row per user; "
+                f"rows={row_count}, unique_users={unique_users}"
+            )
 
-    # is_churn 분포
-    churn_dist = con.execute(f"""
-        SELECT
-            is_churn,
-            COUNT(*) as cnt,
-            ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER (), 2) as pct
-        FROM {table_name}
-        GROUP BY is_churn
-        ORDER BY is_churn
-    """).fetchdf()
-    logger.info(f"  is_churn 분포:\n{churn_dist.to_string()}")
+        null_counts = con.execute(
+            "SELECT "
+            + ", ".join(f"COUNT(*) FILTER (WHERE {column} IS NULL)" for column in columns)
+            + f" FROM {table_name}"
+        ).fetchone()
+        total_nulls = sum(null_counts)
+        if total_nulls:
+            by_column = {column: count for column, count in zip(columns, null_counts) if count}
+            raise FeatureValidationError(f"ml_features contains NULL values: {by_column}")
 
-    # NULL 비율
-    null_query = """
-    SELECT
-        'num_25_avg' as col, SUM(CASE WHEN num_25_avg IS NULL THEN 1 ELSE 0 END) * 100.0 / COUNT(*) as null_pct
-    FROM {t}
-    UNION ALL SELECT 'log_term_min', SUM(CASE WHEN log_term_min IS NULL THEN 1 ELSE 0 END) * 100.0 / COUNT(*) FROM {t}
-    UNION ALL SELECT 'log_acc', SUM(CASE WHEN log_acc IS NULL THEN 1 ELSE 0 END) * 100.0 / COUNT(*) FROM {t}
-    UNION ALL SELECT 'max_ratio', SUM(CASE WHEN max_ratio IS NULL THEN 1 ELSE 0 END) * 100.0 / COUNT(*) FROM {t}
-    UNION ALL SELECT 'week_day_ratio', SUM(CASE WHEN week_day_ratio IS NULL THEN 1 ELSE 0 END) * 100.0 / COUNT(*) FROM {t}
-    UNION ALL SELECT 'num_25_ratio', SUM(CASE WHEN num_25_ratio IS NULL THEN 1 ELSE 0 END) * 100.0 / COUNT(*) FROM {t}
-    UNION ALL SELECT 'registration_dur', SUM(CASE WHEN registration_dur IS NULL THEN 1 ELSE 0 END) * 100.0 / COUNT(*) FROM {t}
-    UNION ALL SELECT 'actual_plan_months', SUM(CASE WHEN actual_plan_months IS NULL THEN 1 ELSE 0 END) * 100.0 / COUNT(*) FROM {t}
-    """.format(t=table_name)
-    null_stats = con.execute(null_query).fetchdf()
-    logger.info(f"  NULL 비율 (%):\n{null_stats.to_string()}")
+        float_columns = [
+            row[0] for row in description if row[1].upper() in {"DOUBLE", "FLOAT", "REAL"}
+        ]
+        if float_columns:
+            nonfinite_counts = con.execute(
+                "SELECT "
+                + ", ".join(
+                    f"COUNT(*) FILTER (WHERE NOT isfinite({column}))" for column in float_columns
+                )
+                + f" FROM {table_name}"
+            ).fetchone()
+            nonfinite = {
+                column: count for column, count in zip(float_columns, nonfinite_counts) if count
+            }
+            if nonfinite:
+                raise FeatureValidationError(f"ml_features contains non-finite values: {nonfinite}")
 
-    # 값 범위 확인 (months 피처)
-    range_query = f"""
-    SELECT
-        MIN(log_term_min) as log_term_min_min, MAX(log_term_max) as log_term_max_max,
-        MIN(payment_plan_months) as ppm_min, MAX(payment_plan_months) as ppm_max,
-        MIN(membership_months) as mm_min, MAX(membership_months) as mm_max,
-        MIN(registration_dur) as rd_min, MAX(registration_dur) as rd_max,
-        MIN(actual_plan_months) as apm_min, MAX(actual_plan_months) as apm_max,
-        MIN(total_hours_avg) as tha_min, MAX(total_hours_avg) as tha_max
-    FROM {table_name}
-    """
-    range_stats = con.execute(range_query).fetchdf()
-    logger.info(f"  값 범위:\n{range_stats.T.to_string()}")
+        violations: dict[str, int] = {}
+        for column in RATIO_FEATURE_COLUMNS:
+            count = con.execute(
+                f"SELECT COUNT(*) FROM {table_name} WHERE {column} < 0 OR {column} > 1"
+            ).fetchone()[0]
+            if count:
+                violations[f"{column} outside [0, 1]"] = count
+        for column in BINARY_FEATURE_COLUMNS:
+            count = con.execute(
+                f"SELECT COUNT(*) FROM {table_name} WHERE {column} NOT IN (0, 1)"
+            ).fetchone()[0]
+            if count:
+                violations[f"{column} outside {{0, 1}}"] = count
+        for column in NONNEGATIVE_FEATURE_COLUMNS:
+            count = con.execute(f"SELECT COUNT(*) FROM {table_name} WHERE {column} < 0").fetchone()[
+                0
+            ]
+            if count:
+                violations[f"{column} below 0"] = count
+        if violations:
+            raise FeatureValidationError(f"ml_features value contract failed: {violations}")
 
-    con.close()
+        churn_dist = con.execute(f"""
+            SELECT
+                is_churn,
+                COUNT(*) AS cnt,
+                ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER (), 2) AS pct
+            FROM {table_name}
+            GROUP BY is_churn
+            ORDER BY is_churn
+        """).fetchdf()
+        logger.info(f"  행 수: {row_count:,}, 고유 사용자: {unique_users:,}")
+        logger.info(f"  컬럼 수: {len(columns)}")
+        logger.info(f"  is_churn 분포:\n{churn_dist.to_string()}")
+    finally:
+        con.close()
     logger.info(f"=== {table_name} 검증 완료 ===\n")
 
 
@@ -1067,11 +1193,13 @@ def analyze_null_distribution(
         null_count = con.execute(f"""
             SELECT COUNT(*) FROM {table_name} WHERE {col} IS NULL
         """).fetchone()[0]
-        null_counts.append({
-            "column": col,
-            "null_count": null_count,
-            "null_pct": round(null_count * 100.0 / total_rows, 2),
-        })
+        null_counts.append(
+            {
+                "column": col,
+                "null_count": null_count,
+                "null_pct": round(null_count * 100.0 / total_rows, 2),
+            }
+        )
 
     # NULL이 있는 컬럼만 필터링하고 정렬
     null_cols = [x for x in null_counts if x["null_count"] > 0]
@@ -1086,7 +1214,7 @@ def analyze_null_distribution(
     # NULL 분포 테이블 출력
     logger.info(f"\n  [NULL 분포 요약] (NULL이 있는 컬럼: {len(null_cols)}개)")
     logger.info(f"  {'컬럼명':<25} {'NULL 수':>12} {'비율 (%)':>10}")
-    logger.info(f"  {'-'*25} {'-'*12} {'-'*10}")
+    logger.info(f"  {'-' * 25} {'-' * 12} {'-' * 10}")
     for item in null_cols:
         logger.info(f"  {item['column']:<25} {item['null_count']:>12,} {item['null_pct']:>10.2f}")
 
@@ -1096,12 +1224,28 @@ def analyze_null_distribution(
     # NULL 패턴을 그룹화 (유사한 NULL 패턴끼리 묶음)
     # 주요 NULL 패턴: user_logs 기반 피처들이 모두 NULL인 경우
     user_logs_cols = [
-        "num_25_avg", "num_50_avg", "num_75_avg", "num_985_avg",
-        "num_100_avg", "num_unq_avg", "total_hours_avg",
-        "log_term_min", "log_term_max", "log_term_avg", "log_term_median",
-        "log_days_ratio", "week_day_ratio", "log_acc", "max_ratio", "log_std",
-        "week_1", "week_2", "week_3", "week_4",
-        "num_25_ratio", "num_100_ratio"
+        "num_25_avg",
+        "num_50_avg",
+        "num_75_avg",
+        "num_985_avg",
+        "num_100_avg",
+        "num_unq_avg",
+        "total_hours_avg",
+        "log_term_min",
+        "log_term_max",
+        "log_term_avg",
+        "log_term_median",
+        "log_days_ratio",
+        "week_day_ratio",
+        "log_acc",
+        "max_ratio",
+        "log_std",
+        "week_1",
+        "week_2",
+        "week_3",
+        "week_4",
+        "num_25_ratio",
+        "num_100_ratio",
     ]
 
     # 패턴 1: 모든 user_logs 피처가 NULL (로그 데이터 없음)
@@ -1112,7 +1256,9 @@ def analyze_null_distribution(
 
     if pattern1_count > 0:
         logger.info(f"\n  --- 패턴 1: 모든 user_logs 피처 NULL (로그 없음) ---")
-        logger.info(f"  해당 유저 수: {pattern1_count:,} ({pattern1_count * 100.0 / total_rows:.2f}%)")
+        logger.info(
+            f"  해당 유저 수: {pattern1_count:,} ({pattern1_count * 100.0 / total_rows:.2f}%)"
+        )
         sample = con.execute(f"""
             SELECT user_id, is_churn, payment_plan_months, membership_months,
                    registration_dur, actual_plan_months
@@ -1132,7 +1278,9 @@ def analyze_null_distribution(
 
     if pattern2_count > 0:
         logger.info(f"\n  --- 패턴 2: log_term_* NULL (로그 1개) ---")
-        logger.info(f"  해당 유저 수: {pattern2_count:,} ({pattern2_count * 100.0 / total_rows:.2f}%)")
+        logger.info(
+            f"  해당 유저 수: {pattern2_count:,} ({pattern2_count * 100.0 / total_rows:.2f}%)"
+        )
         sample = con.execute(f"""
             SELECT user_id, is_churn, num_25_avg, log_term_min, log_days_ratio,
                    payment_plan_months, registration_dur
@@ -1152,7 +1300,9 @@ def analyze_null_distribution(
 
     if pattern3_count > 0:
         logger.info(f"\n  --- 패턴 3: log_acc NULL (first+last week = 0) ---")
-        logger.info(f"  해당 유저 수: {pattern3_count:,} ({pattern3_count * 100.0 / total_rows:.2f}%)")
+        logger.info(
+            f"  해당 유저 수: {pattern3_count:,} ({pattern3_count * 100.0 / total_rows:.2f}%)"
+        )
         sample = con.execute(f"""
             SELECT user_id, is_churn, total_hours_avg, week_1, week_4, log_acc,
                    payment_plan_months
@@ -1221,8 +1371,7 @@ def analyze_churn_distribution(
     for _, row in dist.iterrows():
         label = "Retained" if row["is_churn"] == 0 else "Churned"
         logger.info(
-            f"  is_churn={int(row['is_churn'])} ({label}): "
-            f"{int(row['cnt']):,} ({row['pct']:.2f}%)"
+            f"  is_churn={int(row['is_churn'])} ({label}): {int(row['cnt']):,} ({row['pct']:.2f}%)"
         )
 
     con.close()
@@ -1247,8 +1396,12 @@ def analyze_churn_distribution(
     axes[0].set_ylabel("Users")
     for bar, cnt in zip(bars, counts):
         axes[0].text(
-            bar.get_x() + bar.get_width() / 2, bar.get_height(),
-            f"{cnt:,}", ha="center", va="bottom", fontsize=10,
+            bar.get_x() + bar.get_width() / 2,
+            bar.get_height(),
+            f"{cnt:,}",
+            ha="center",
+            va="bottom",
+            fontsize=10,
         )
 
     # 파이 차트
@@ -1257,14 +1410,20 @@ def analyze_churn_distribution(
         f"Churned (1)\n{cnt_1:,}\n({pct_1}%)",
     ]
     axes[1].pie(
-        counts, labels=pie_labels, colors=colors,
-        autopct="", startangle=90, textprops={"fontsize": 11},
+        counts,
+        labels=pie_labels,
+        colors=colors,
+        autopct="",
+        startangle=90,
+        textprops={"fontsize": 11},
     )
     axes[1].set_title("is_churn Distribution (Ratio)", fontsize=13)
 
     fig.suptitle(
         f"ml_features is_churn Distribution (N={total:,})",
-        fontsize=14, fontweight="bold", y=1.02,
+        fontsize=14,
+        fontweight="bold",
+        y=1.02,
     )
     plt.tight_layout()
     plt.savefig(output_path, dpi=150, bbox_inches="tight")
@@ -1312,7 +1471,7 @@ if __name__ == "__main__":
     # Phase 2: Feature 계산
     # ========================================================================
 
-    # 2.1 user_logs_features 생성 (21개)
+    # 2.1 user_logs_features 생성 (22개)
     create_user_logs_features(
         db_path=DB_PATH,
         dry_run=DRY_RUN,

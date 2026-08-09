@@ -12,7 +12,8 @@
 
 ### 1.1 직전 멤버십 갱신 기간 (Last Membership Period)
 
-**정의**: 유저의 2017년 3월 마지막 트랜잭션의 `transaction_date` ~ `membership_expire_date` 기간
+**정의**: 유저의 마지막 유효 구독 거래일부터 `membership_expire_date`까지의 기간. 마지막
+거래가 cancel이면 cancel 직전 `pp_tx.transaction_date`를 시작일로 사용합니다.
 
 ```
 예시:
@@ -25,7 +26,8 @@ membership_expire_date (last_expire_date): 2017-04-15
 - `members_merge.last_expire_date`: 2017년 3월 effective 마지막 만료일
 - `members_merge.last_seq_id`: 해당 트랜잭션의 sequence_group_id
 - `members_merge.p_tx_id`: 해당 트랜잭션의 sequence_id
-- 해당 트랜잭션의 `transaction_date`와 `last_expire_date` 차이 = membership_period
+- p_tx가 non-cancel이면 `p_tx.transaction_date`와 `last_expire_date`의 차이
+- p_tx가 cancel이면 `pp_tx.transaction_date`와 `last_expire_date`의 차이
 
 ### 1.2 이전 멤버십 유지 기간 (Previous Membership Duration)
 
@@ -63,16 +65,29 @@ SELECT
     t.payment_plan_days,
     t.is_cancel AS last_is_cancel,
     t.payment_method_id,
-    -- 직전 멤버십 갱신 기간
-    m.last_expire_date - t.transaction_date AS membership_period,
-    -- user_logs 조회 범위
-    t.transaction_date AS log_start_date,
+    t.is_auto_renew,
+    -- cancel은 구독 시작 거래가 아니므로 직전 유효 거래를 사용
+    m.last_expire_date - CASE
+        WHEN t.is_cancel = 1 AND pp.transaction_date IS NOT NULL
+            THEN pp.transaction_date
+        ELSE t.transaction_date
+    END AS membership_period,
+    -- user_logs 조회 범위도 동일한 유효 거래일부터 시작
+    CASE
+        WHEN t.is_cancel = 1 AND pp.transaction_date IS NOT NULL
+            THEN pp.transaction_date
+        ELSE t.transaction_date
+    END AS log_start_date,
     m.last_expire_date AS log_end_date
 FROM members_merge m
 JOIN transactions_seq t
     ON m.user_id = t.user_id
     AND m.last_seq_id = t.sequence_group_id
     AND m.p_tx_id = t.sequence_id
+LEFT JOIN transactions_seq pp
+    ON m.user_id = pp.user_id
+    AND m.last_seq_id = pp.sequence_group_id
+    AND m.pp_tx_id = pp.sequence_id
 WHERE m.last_expire_date IS NOT NULL;
 ```
 
@@ -82,8 +97,8 @@ WHERE m.last_expire_date IS NOT NULL;
 | last_txn_date | 마지막 트랜잭션 날짜 |
 | last_expire_date | 2017년 3월 effective 마지막 만료일 |
 | payment_plan_days | 결제 플랜 기간 (30, 90, 180, 365 등) |
-| membership_period | 직전 멤버십 갱신 기간 (last_expire_date - transaction_date) |
-| log_start_date | user_logs 조회 시작일 |
+| membership_period | 직전 멤버십 갱신 기간 (cancel이면 pp_tx 기준) |
+| log_start_date | user_logs 조회 시작일 (cancel이면 pp_tx.transaction_date) |
 | log_end_date | user_logs 조회 종료일 |
 
 ### 2.2 user_membership_history (멤버십 이력 요약)
@@ -161,7 +176,7 @@ WHERE ul.date >= ult.log_start_date
 
 ## 3. Feature 계산 상세
 
-### 3.1 user_logs 기반 Features (21개)
+### 3.1 user_logs 기반 Features (22개)
 
 #### 3.1.1 기본 평균 (7개)
 
@@ -241,7 +256,7 @@ WITH weekly_stats AS (
     SELECT
         user_id,
         DATE_TRUNC('week', date) AS week_start,
-        SUM(CASE WHEN DAYOFWEEK(date) BETWEEN 2 AND 6 THEN total_hours ELSE 0 END) AS weekday_hours,
+        SUM(CASE WHEN DAYOFWEEK(date) BETWEEN 1 AND 5 THEN total_hours ELSE 0 END) AS weekday_hours,
         SUM(total_hours) AS total_hours
     FROM user_logs_filtered
     GROUP BY user_id, DATE_TRUNC('week', date)
@@ -263,9 +278,9 @@ GROUP BY user_id;
 WITH first_last_week AS (
     SELECT
         user_id,
-        SUM(CASE WHEN days_before_expire >= membership_period - 7
+        SUM(CASE WHEN days_before_expire > membership_period - 7
                  THEN total_hours ELSE 0 END) AS first_week_hours,
-        SUM(CASE WHEN days_before_expire < 7
+        SUM(CASE WHEN days_before_expire BETWEEN 1 AND 7
                  THEN total_hours ELSE 0 END) AS last_week_hours
     FROM user_logs_filtered
     GROUP BY user_id, membership_period
@@ -290,10 +305,11 @@ FROM first_last_week;
 WITH weekly_hours AS (
     SELECT
         user_id,
-        DATE_TRUNC('week', date) AS week_start,
+        FLOOR((days_before_expire - 1) / 7.0) AS week_index,
         SUM(total_hours) AS week_hours
     FROM user_logs_filtered
-    GROUP BY user_id, DATE_TRUNC('week', date)
+    WHERE days_before_expire >= 1
+    GROUP BY user_id, FLOOR((days_before_expire - 1) / 7.0)
 ),
 user_stats AS (
     SELECT
@@ -305,7 +321,7 @@ user_stats AS (
 last_week AS (
     SELECT
         user_id,
-        SUM(CASE WHEN days_before_expire < 7 THEN total_hours ELSE 0 END) AS last_week_hours
+        SUM(CASE WHEN days_before_expire BETWEEN 1 AND 7 THEN total_hours ELSE 0 END) AS last_week_hours
     FROM user_logs_filtered
     GROUP BY user_id
 )
@@ -329,10 +345,11 @@ JOIN last_week lw ON us.user_id = lw.user_id;
 WITH weekly_hours AS (
     SELECT
         user_id,
-        DATE_TRUNC('week', date) AS week_start,
+        FLOOR((days_before_expire - 1) / 7.0) AS week_index,
         SUM(total_hours) AS week_hours
     FROM user_logs_filtered
-    GROUP BY user_id, DATE_TRUNC('week', date)
+    WHERE days_before_expire >= 1
+    GROUP BY user_id, FLOOR((days_before_expire - 1) / 7.0)
 )
 SELECT
     user_id,
@@ -345,18 +362,18 @@ GROUP BY user_id;
 
 | Feature | 설명 | 계산식 |
 |---------|------|--------|
-| week_1 | 만료 직전 1주 청취량 | days_before_expire 0~6일 |
-| week_2 | 만료 2주전 청취량 | days_before_expire 7~13일 |
-| week_3 | 만료 3주전 청취량 | days_before_expire 14~20일 |
-| week_4 | 만료 4주전 청취량 | days_before_expire 21~27일 |
+| week_1 | 만료 직전 1주 청취량 | days_before_expire 1~7일 |
+| week_2 | 만료 2주전 청취량 | days_before_expire 8~14일 |
+| week_3 | 만료 3주전 청취량 | days_before_expire 15~21일 |
+| week_4 | 만료 4주전 청취량 | days_before_expire 22~28일 |
 
 ```sql
 SELECT
     user_id,
-    SUM(CASE WHEN days_before_expire BETWEEN 0 AND 6 THEN total_hours ELSE 0 END) AS week_1,
-    SUM(CASE WHEN days_before_expire BETWEEN 7 AND 13 THEN total_hours ELSE 0 END) AS week_2,
-    SUM(CASE WHEN days_before_expire BETWEEN 14 AND 20 THEN total_hours ELSE 0 END) AS week_3,
-    SUM(CASE WHEN days_before_expire BETWEEN 21 AND 27 THEN total_hours ELSE 0 END) AS week_4
+    SUM(CASE WHEN days_before_expire BETWEEN 1 AND 7 THEN total_hours ELSE 0 END) AS week_1,
+    SUM(CASE WHEN days_before_expire BETWEEN 8 AND 14 THEN total_hours ELSE 0 END) AS week_2,
+    SUM(CASE WHEN days_before_expire BETWEEN 15 AND 21 THEN total_hours ELSE 0 END) AS week_3,
+    SUM(CASE WHEN days_before_expire BETWEEN 22 AND 28 THEN total_hours ELSE 0 END) AS week_4
 FROM user_logs_filtered
 GROUP BY user_id;
 ```
@@ -379,12 +396,13 @@ GROUP BY user_id;
 
 ---
 
-### 3.2 transactions 기반 Features (7개)
+### 3.2 transactions 기반 Features (8개)
 
 | Feature | 설명 | 소스 |
 |---------|------|------|
 | payment_plan_months | 결제 플랜 기간 (months) | 가장 최근 non-cancel tx의 payment_plan_days / 30 |
 | last_is_cancel | 취소로 인한 만료 여부 | user_last_txn.last_is_cancel |
+| last_is_auto_renew | 마지막 유효 플랜의 자동 갱신 여부 | p_tx cancel이면 pp_tx, 아니면 p_tx |
 | payment_method_id | 결제 수단 | user_last_txn.payment_method_id |
 | membership_months | 이전 멤버십 유지 기간 (months) | user_membership_history.membership_duration / 30 |
 | tx_seq_length | 이전 트랜잭션 수 | user_membership_history |
@@ -400,6 +418,10 @@ SELECT
          ELSE ult.payment_plan_days / 30.0
     END AS payment_plan_months,
     ult.last_is_cancel,
+    CASE WHEN ult.last_is_cancel = 1 AND pp.is_auto_renew IS NOT NULL
+         THEN pp.is_auto_renew
+         ELSE ult.is_auto_renew
+    END AS last_is_auto_renew,
     ult.payment_method_id,
     COALESCE(umh.membership_duration, 0) / 30.0 AS membership_months,
     COALESCE(umh.tx_seq_length, 0) AS tx_seq_length,
@@ -418,14 +440,14 @@ LEFT JOIN transactions_seq pp ON ult.user_id = pp.user_id
 
 | Feature | 설명 | 계산식 |
 |---------|------|--------|
-| registration_dur | 가입 기간 (months) | (last_expire_date - registration_init_time) / 30 |
+| registration_dur | 가입 기간 (months) | max((last_expire_date - registration_init_time) / 30, 0) |
 | actual_plan_months | 실제 멤버십 기간 (months) | p_tx가 non-cancel → (expire - txn_date) / 30<br>p_tx가 cancel → (expire - pp_txn_date) / 30 |
 
 ```sql
 SELECT
     m.user_id,
     -- registration_dur: last_expire_date로부터 가입일까지의 개월 수
-    (m.last_expire_date - m.registration_init_time) / 30.0 AS registration_dur,
+    GREATEST((m.last_expire_date - m.registration_init_time) / 30.0, 0) AS registration_dur,
     -- actual_plan_months: p_tx cancel 여부에 따라 다르게 계산, months로 정규화
     CASE
         WHEN p.is_cancel = 0 THEN (p.membership_expire_date - p.transaction_date) / 30.0
@@ -454,7 +476,7 @@ SELECT
     m.user_id,
     m.is_churn,  -- 타겟 레이블
 
-    -- user_logs 기반 (21개)
+    -- user_logs 기반 (22개)
     ul.num_25_avg,
     ul.num_50_avg,
     ul.num_75_avg,
@@ -478,9 +500,10 @@ SELECT
     ul.num_25_ratio,
     ul.num_100_ratio,
 
-    -- transactions 기반 (7개)
+    -- transactions 기반 (8개)
     tx.payment_plan_months,  -- months 단위
     tx.last_is_cancel,
+    tx.last_is_auto_renew,
     tx.payment_method_id,
     tx.membership_months,    -- months 단위
     tx.tx_seq_length,
@@ -502,10 +525,10 @@ WHERE m.last_expire_date IS NOT NULL;
 
 | 카테고리 | Feature 수 | 피처 목록 |
 |----------|------------|-----------|
-| user_logs | 21 | num_*_avg(7), log_term_*(4), log_days_ratio, week_day_ratio, log_acc, max_ratio, log_std, week_1~4(4), num_*_ratio(2) |
-| transactions | 7 | payment_plan_months, last_is_cancel, payment_method_id, membership_months, tx_seq_length, cancel_exist, had_churn |
+| user_logs | 22 | num_*_avg(7), log_term_*(4), log_days_ratio, week_day_ratio, log_acc, max_ratio, log_std, week_1~4(4), num_*_ratio(2) |
+| transactions | 8 | payment_plan_months, last_is_cancel, last_is_auto_renew, payment_method_id, membership_months, tx_seq_length, cancel_exist, had_churn |
 | members | 2 | registration_dur, actual_plan_months |
-| **총계** | **30** | (타겟 is_churn 제외) |
+| **총계** | **32** | (타겟 is_churn 제외) |
 
 ### 4.3 정규화 단위
 
@@ -527,8 +550,8 @@ WHERE m.last_expire_date IS NOT NULL;
 
 ### Phase 2: Feature 계산
 ```
-4. user_logs_features 생성 (21개)
-5. transactions_features 생성 (7개)
+4. user_logs_features 생성 (22개)
+5. transactions_features 생성 (8개)
 6. members_features 생성 (2개)
 ```
 
@@ -543,24 +566,10 @@ WHERE m.last_expire_date IS NOT NULL;
 
 ## 6. NULL 처리 전략
 
-### 6.1 NULL 발생 조건
-
-| Feature | NULL 발생 조건 |
-|---------|----------------|
-| num_*_avg, total_hours_avg | membership_period = 0 또는 로그 없음 |
-| log_term_* | 로그가 1개 이하 |
-| log_days_ratio | membership_period = 0 |
-| week_day_ratio | 해당 주 total_hours = 0 |
-| log_acc | first + last = 0 |
-| max_ratio | max_week = 0 |
-| num_*_ratio | 총 재생 수 = 0 |
-| membership_months, tx_seq_length | p_tx_id = 0 (첫 트랜잭션) |
-| actual_plan_months | p_tx가 cancel이고 pp_tx가 없는 경우 |
-
-### 6.2 기본 전략
-
-- XGBoost, LightGBM: NULL 유지 (자체 처리)
-- 기타 모델: -1 또는 0으로 대체
+- 로그 집계값과 비율은 데이터가 없거나 분모가 0이면 0으로 채웁니다.
+- 로그가 없는 사용자의 `log_term_*`은 전체 `membership_period / 30`을 사용합니다.
+- 최종 feature에서는 NULL과 NaN/Inf를 허용하지 않습니다.
+- 결측 자체를 모델 입력으로 활용하려면 별도 missing-indicator feature와 스키마 변경이 필요합니다.
 
 ---
 
@@ -577,4 +586,4 @@ WHERE m.last_expire_date IS NOT NULL;
 
 ---
 
-*문서 수정: 2026-02-04*
+*문서 수정: 2026-08-05*

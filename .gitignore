@@ -8,6 +8,10 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Personal editor state
+/.vscode/
+
 .groupedtimelineinclude
 .claude
 /data/

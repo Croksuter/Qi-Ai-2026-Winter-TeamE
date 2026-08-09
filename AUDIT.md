@@ -7,7 +7,7 @@ blockers record the commit and verification that resolved them.
 
 - Severity: High
 - Status: resolved
-- Evidence: `README.md:38`, `src/main.py:6948`
+- Evidence: `README.md:38`, `.deprecated/src-legacy-2026-08-06/main.py:6948`
 - Risk: a clean checkout cannot create the table names expected by the legacy pipeline.
 - Resolution: `configs/pipeline.toml` maps canonical Parquet filenames to the exact legacy logical
   view names and declares every v1/v2 pair.
@@ -27,7 +27,9 @@ blockers record the commit and verification that resolved them.
 
 - Severity: High
 - Status: resolved
-- Evidence: `src/main.py:1041`, `src/main.py:1230`, `src/main.py:1408`
+- Evidence: `.deprecated/src-legacy-2026-08-06/main.py:1041`,
+  `.deprecated/src-legacy-2026-08-06/main.py:1230`, and
+  `.deprecated/src-legacy-2026-08-06/main.py:1408`
 - Risk: results depend on prior local DB contents and rerun order.
 - Resolution: every run recreates `data/work/kkbox.duckdb`; later-stage runs restore a verified
   immutable checkpoint instead of reusing prior DB state.
@@ -37,7 +39,8 @@ blockers record the commit and verification that resolved them.
 
 - Severity: Medium
 - Status: resolved
-- Evidence: legacy direct-entry blocks in `src/main.py` and `src/feature-engineer-for-ml.py`
+- Evidence: legacy direct-entry blocks in `.deprecated/src-legacy-2026-08-06/main.py` and
+  `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py`
 - Risk: scripts create or inspect different databases.
 - Resolution: all CLI stages pass the configured `data/work/kkbox.duckdb` path explicitly, and both
   legacy modules terminate before their stale direct-entry blocks can create or mutate a database.
@@ -180,7 +183,8 @@ blockers record the commit and verification that resolved them.
 
 - Severity: High
 - Status: resolved
-- Evidence: legacy `src/main.py` called transition filtering with `train_v1`/`train_v2` after merge
+- Evidence: legacy `.deprecated/src-legacy-2026-08-06/main.py` called transition filtering with
+  `train_v1`/`train_v2` after merge
   tables had been converted from string `msno` to integer IDs; canonical views are named
   `raw_train_v1` and `raw_train_v2`.
 - Risk: the legacy function returned after logging a missing table, leaving the intended cohort
@@ -261,7 +265,8 @@ blockers record the commit and verification that resolved them.
 
 - Severity: Medium
 - Status: resolved
-- Evidence: the prior `src/main.py` ordering used only `transaction_date` and
+- Evidence: the prior `.deprecated/src-legacy-2026-08-06/main.py` ordering used only
+  `transaction_date` and
   `membership_expire_date`; rows tied on both fields could still differ in cancellation, plan,
   price, amount, renewal, or payment method.
 - Risk: tied rows can receive different predecessor and sequence IDs across execution plans, changing
@@ -281,7 +286,8 @@ blockers record the commit and verification that resolved them.
 
 - Severity: Low
 - Status: resolved
-- Evidence: `src/feature-engineer-for-ml.py::validate_ml_features` logged 33 expected columns while
+- Evidence: `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py::validate_ml_features`
+  logged 33 expected columns while
   all final artifacts and `configs/pipeline.toml` require 34.
 - Risk: diagnostic output could send later research toward a nonexistent schema mismatch.
 - Resolution: update the validator documentation and log to 34 columns.
@@ -305,7 +311,9 @@ blockers record the commit and verification that resolved them.
 
 - Severity: High
 - Status: resolved
-- Evidence: the prior `src/main.py::exclude_consecutive_cancel_users` counted the anomaly subquery,
+- Evidence: the prior
+  `.deprecated/src-legacy-2026-08-06/main.py::exclude_consecutive_cancel_users` counted the anomaly
+  subquery,
   then evaluated it again to build the filter table; the stable-ID production run logged 151 users
   but removed 153.
 - Risk: the audit count and the materialized exclusion cohort could disagree, and each target table
@@ -342,7 +350,7 @@ blockers record the commit and verification that resolved them.
 
 - Severity: Medium
 - Status: resolved
-- Evidence: reviewer reproduction at `src/main.py:5374` found that
+- Evidence: reviewer reproduction at `.deprecated/src-legacy-2026-08-06/main.py:5374` found that
   `analyze_consecutive_cancel_transactions` projected only four transaction columns plus `rn`, then
   its next CTE ordered by `TRANSACTION_ORDER_BY`, which also references renewal, method, plan, price,
   and amount columns.
@@ -361,7 +369,8 @@ blockers record the commit and verification that resolved them.
 
 - Severity: Medium
 - Status: resolved
-- Evidence: reviewer inspection of `src/main.py:2632`, `src/main.py:2844`, and
+- Evidence: reviewer inspection of `.deprecated/src-legacy-2026-08-06/main.py:2632`,
+  `.deprecated/src-legacy-2026-08-06/main.py:2844`, and
   `src/kkbox/pipeline.py:278` found short CTAS ordering and an unordered `COPY (SELECT * ...)`.
 - Risk: content fingerprints could match while Parquet byte order and the recorded file SHA-256
   changed across equivalent runs, causing checkpoint verification or later research caching to fail.
@@ -395,7 +404,8 @@ blockers record the commit and verification that resolved them.
 
 - Severity: High
 - Status: resolved
-- Evidence: the `__main__` blocks in `src/main.py` and `src/feature-engineer-for-ml.py` referenced
+- Evidence: the `__main__` blocks in `.deprecated/src-legacy-2026-08-06/main.py` and
+  `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py` referenced
   `data/data.duckdb` and immediately executed long in-place mutation sequences.
 - Risk: following an old command could create a new database at the wrong path, mutate partial state,
   or export artifacts outside the manifest-controlled pipeline.
@@ -419,3 +429,774 @@ blockers record the commit and verification that resolved them.
   executable statement.
 - Verification: `tests/test_pipeline.py::test_legacy_script_direct_execution_is_blocked` invokes both
   scripts with `python -S`, still receives the intended migration guidance, and creates no data.
+
+## KKBOX-AUD-033 — Cancel transactions truncated or inverted the listening observation window
+
+- Severity: High
+- Status: resolved
+- Evidence: `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py:210`; the prior query always
+  used the selected `p_tx`
+  transaction date as `log_start_date`, although the transaction and member feature functions
+  already treat a cancel `p_tx` as a reversal and read plan data from `pp_tx`.
+- Risk: 11,510 users received a zero-day membership period and 3,139 received a negative period.
+  The filter omitted 146,184 otherwise eligible log rows from 13,872 users, directly corrupting all
+  22 listening features.
+- Reproduction: join `user_last_txn` to its `pp_tx`; for cancel rows compare
+  `last_expire_date - p_tx.transaction_date` with
+  `last_expire_date - pp_tx.transaction_date` and recount the log window.
+- Resolution: use `pp_tx.transaction_date` for both `membership_period` and `log_start_date` when
+  `p_tx.is_cancel = 1`, falling back to `p_tx` only when no previous transaction exists.
+- Verification: `tests/test_ml_features.py::test_cancel_uses_previous_valid_transaction_for_log_window`;
+  the production feature rerun increased `user_logs_filtered` from 10,095,376 to 10,241,560 rows,
+  removed every negative membership period, and left one legitimate zero-day period.
+
+## KKBOX-AUD-034 — DuckDB weekday numbering was interpreted as Monday-based
+
+- Severity: High
+- Status: resolved
+- Evidence: `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py:569` previously used
+  `DAYOFWEEK(date) BETWEEN 2 AND 6`; DuckDB numbers Sunday as 0, Monday as 1, and Saturday as 6.
+- Risk: `week_day_ratio` measured Tuesday through Saturday instead of the documented Monday through
+  Friday. On the production cohort, 535,472 users changed, with mean absolute difference 0.1417 and
+  maximum difference 1.0.
+- Reproduction: evaluate `DAYOFWEEK` for one Sunday, Monday, and Saturday, then compare the current
+  ratio with an independently aggregated Monday-through-Friday ratio.
+- Resolution: use `DAYOFWEEK(date) BETWEEN 1 AND 5`.
+- Verification: `tests/test_ml_features.py::test_log_features_use_duckdb_weekdays_and_expiration_aligned_weeks`;
+  the production output has zero users differing from an independent corrected aggregation.
+
+## KKBOX-AUD-035 — End-exclusive dates produced six/eight-day weeks and an unbounded max ratio
+
+- Severity: High
+- Status: resolved
+- Evidence: `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py:586`,
+  `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py:603`, and
+  `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py:651`. Since logs satisfy
+  `date < log_end_date`,
+  `days_before_expire = 0` never occurs; the former `[0, 6]` and `< 7` windows covered only six
+  days, while the former first-week comparison included eight boundary dates. The numerator used an
+  expiry-relative interval but the denominator used calendar weeks.
+- Risk: day 7 was omitted for 332,066 users, the first-week boundary was overcounted for 327,323,
+  and 42,471 users had `max_ratio > 1` with a maximum near 2.0.
+- Resolution: use `[1, 7]`, `[8, 14]`, `[15, 21]`, and `[22, 28]`; make the first-week predicate
+  strict; aggregate max and standard-deviation weeks with
+  `FLOOR((days_before_expire - 1) / 7)`; cap floating-point roundoff at 1.0.
+- Verification: `tests/test_ml_features.py::test_log_features_use_duckdb_weekdays_and_expiration_aligned_weeks`;
+  production validation reports no ratio outside `[0, 1]`, with `max_ratio` spanning exactly 0 to 1.
+
+## KKBOX-AUD-036 — ML validation logged problems without enforcing the feature contract
+
+- Severity: High
+- Status: resolved
+- Evidence: `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py:1068` previously logged the
+  column count, eight selected
+  NULL ratios, and a few min/max values but never raised. The pipeline checked only aggregate row,
+  column, user, and NULL counts.
+- Risk: wrong weekdays, negative periods, out-of-range ratios, duplicate users, an altered schema,
+  or NaN/Inf values could be exported as canonical features.
+- Resolution: require the exact ordered 34-column schema, one row per user, no NULL or non-finite
+  values, binary domains, nonnegative duration/count features, and bounded ratios. Pipeline
+  orchestration now enforces the full reference user set after each per-user feature table via
+  `src/kkbox/pipeline.py:182`. Two invalid negative registration durations are clipped to zero at
+  `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py:858`.
+- Verification: all four direct tests in `tests/test_ml_features.py`; the production validator passes
+  677,903 rows, 34 columns, 677,903 unique users, no NULLs, valid domains, and finite values, then the
+  separate unchanged 650,419-row provenance gate fails closed as intended.
+
+## KKBOX-AUD-037 — Feature documents described stale counts, NULL controls, and SQL formulas
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the code and documents variously claimed 21 or 22 log features, 7 or 8 transaction
+  features, and 30, 31, or 32 total features. `src/feature-formulas.md` documented nonexistent
+  `fill_nan` and `default_value` parameters and repeated the incorrect weekday and week boundaries.
+- Risk: follow-up research could reintroduce fixed SQL or build a 32/33-column model input against
+  the enforced 34-column artifact.
+- Resolution: synchronize `src/feature-formulas.md`, `src/feature-engineer-plan-for-ml.md`, and the
+  implementation comments with 22 log + 8 transaction + 2 member features, zero-fill behavior, the
+  cancel-aware start transaction, and expiry-aligned week formulas.
+- Verification: repository search finds no remaining executable or current-document occurrence of
+  the old weekday or week-boundary predicates; final SQL and validator agree on 34 columns.
+
+## KKBOX-AUD-038 — Cancel payment method semantics remain inconsistent with other plan fields
+
+- Severity: Medium
+- Status: open
+- Evidence: `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py:789`; for cancel `p_tx`
+  rows, payment plan and auto-renew
+  use `pp_tx`, while `payment_method_id` still uses the cancel `p_tx` as documented historically.
+  The two payment methods differ for 138 production users.
+- Risk: one feature may describe the cancellation record while adjacent features describe the last
+  valid subscription plan, creating a mixed semantic row.
+- Suggested fix: decide whether `payment_method_id` means last event method or last valid plan method;
+  rename it or switch it to `pp_tx` accordingly, then add a focused contract test.
+- Verification required: compare model behavior and legacy expectations under both definitions. No
+  silent semantic change was made in this correctness batch.
+
+## KKBOX-AUD-039 — Feature as-of period and cohort transition remain hard-coded research policy
+
+- Severity: Medium
+- Status: open
+- Evidence: `src/kkbox/pipeline.py:465` fixes the prior label to `v1.is_churn = 0`,
+  `src/kkbox/pipeline.py:528` fixes the transaction cutoff to 2017-03-31, and
+  `.deprecated/src-legacy-2026-08-06/main.py::add_march_2017_last_txn_info` fixes the expiry cohort to
+  March 2017.
+- Risk: shifting this pipeline to another train/validation period can leak post-cutoff data or train
+  on a silently selected population. The current model population is conditional on prior-period
+  non-churn rather than the full churn population.
+- Suggested fix: move as-of date, expiry interval, and prior-label cohort policy into a versioned ML
+  experiment contract; enforce raw maximum dates and generate train/validation windows from it.
+- Verification required: time-based split tests proving every feature row uses only data available at
+  its declared prediction timestamp.
+
+## KKBOX-AUD-040 — Short memberships make first and last seven-day windows overlap
+
+- Severity: Low
+- Status: open
+- Evidence: after cancel-window correction, 6,591 users have a positive membership period shorter
+  than 14 days and 4,270 of them have listening logs. Their first and last seven-day windows cannot
+  be disjoint; one additional user has a zero-day period.
+- Risk: `log_acc` double-counts overlapping listening hours and tends toward 0.5 for very short
+  memberships, which may encode plan length more strongly than behavioral acceleration.
+- Suggested fix: define a short-plan policy before changing the 34-column contract: accept overlap,
+  scale window length to half the period, or add an insufficient-history indicator.
+- Verification required: compare feature distribution and validation performance by plan duration.
+
+## KKBOX-AUD-041 — New ML regression tests were not yet part of the Git patch
+
+- Severity: Medium
+- Status: resolved
+- Evidence: dedicated reviewer inspection found `tests/test_ml_features.py:1` as an untracked file,
+  so a commit assembled only from the visible tracked diff could omit all new regression coverage.
+- Risk: the SQL and contract changes could be committed without their executable evidence, allowing
+  the cancel-window, weekday, week-boundary, or validation regressions to return unnoticed.
+- Reproduction: inspect `git status --short` before staging the file; it was reported with `??`.
+- Resolution: stage `tests/test_ml_features.py` explicitly before assembling the final migration
+  commit, and keep it in the reviewed file set.
+- Verification: `git diff main --name-status` reports the file as added, and the full test suite runs
+  the new ML feature tests from that path.
+
+## KKBOX-AUD-042 — ML implementation plan retained the pre-fix cancel-window SQL
+
+- Severity: Medium
+- Status: resolved
+- Evidence: dedicated reviewer inspection of `src/feature-engineer-plan-for-ml.md:56` found that its
+  `user_last_txn` example still derived both dates directly from `p_tx` and omitted the `pp_tx` join.
+- Risk: a later implementation based on the plan would recreate KKBOX-AUD-033 even though the live
+  code and formula reference had already been corrected.
+- Reproduction: compare the documented `CREATE TABLE user_last_txn` query with
+  `.deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py::create_user_last_txn` for a cancel
+  transaction.
+- Resolution: add the previous-transaction join and the same cancel-aware `CASE` expressions used by
+  the implementation for `membership_period` and `log_start_date`.
+- Verification: the plan example now selects the previous valid transaction for cancels and retains
+  the current transaction only as a documented fallback.
+
+## KKBOX-AUD-043 — ML validator tests covered only the ratio upper bound
+
+- Severity: Low
+- Status: resolved
+- Evidence: dedicated reviewer inspection found the first version of
+  `tests/test_ml_features.py:205` exercised `max_ratio > 1` but not the validator's schema, NULL,
+  non-finite, binary-domain, or nonnegative branches.
+- Risk: an SQL typo in an untested branch could make the fail-closed contract appear comprehensive
+  while accepting malformed model input.
+- Reproduction: mutate one otherwise valid 34-column fixture for each contract branch and invoke
+  `validate_ml_features`.
+- Resolution: parameterize direct failures for a missing column, NULL, NaN, invalid binary value,
+  negative duration, and out-of-range ratio.
+- Verification: `tests/test_ml_features.py::test_ml_feature_validator_rejects_contract_violations`
+  covers all six cases and confirms that each raises `FeatureValidationError`.
+
+## KKBOX-AUD-044 — Chain refactor delayed user-grain failure until all features were built
+
+- Severity: Medium
+- Status: resolved
+- Evidence: dedicated reviewer inspection found the first staged version of
+  `src/kkbox/pipeline.py:_run_features` executed the complete `FeatureEngineer` chain before checking
+  the per-user grain of any intermediate feature table.
+- Risk: a duplicate or missing user in `user_last_txn` could fan out downstream joins, build large
+  invalid tables, and fail only after the expensive final assembly.
+- Reproduction: make `create_user_last_txn` emit two rows for one `user_id`; the initial chain invoked
+  the membership-history step before reporting the malformed grain.
+- Resolution: `src/kkbox/feature_engineering.py:342` now checks every atomic output immediately, and
+  `src/kkbox/feature_engineering.py:457` enforces row count, uniqueness, NULL, reference count, and
+  bidirectional user-set equality before the next method can run.
+- Verification: `tests/test_feature_engineering.py:101` proves a malformed first output raises
+  `FeatureEngineeringError` without invoking the downstream history step; the full suite reports 59
+  passing tests.
+
+## KKBOX-AUD-045 — New composition root made historical audit paths ambiguous
+
+- Severity: Low
+- Status: resolved
+- Evidence: introducing the current chain composition at `src/main.py:24` reused the pathname that
+  older audit entries used for the archived 6,000-line transform script.
+- Risk: a reader following an old `src/main.py:<line>` citation would land in the new short entrypoint
+  and could conclude that the original evidence had been lost or fabricated.
+- Reproduction: compare the legacy citations with the current `src/main.py` line count after adding
+  the new composition root.
+- Resolution: repoint every historical `main.py` and `feature-engineer-for-ml.py` citation to the
+  immutable `.deprecated/src-legacy-2026-08-06/` snapshot.
+- Verification: repository search leaves active `src/main.py` references only for the new composition
+  root and its direct-execution tests; the full suite reports 59 passing tests.
+
+## KKBOX-AUD-046 — Direct feature export inherited physical table row order
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the initial `FeatureEngineer.export()` copied `ml_features` without an `ORDER BY`, while
+  the canonical pipeline exporter already sorted every column before writing Parquet.
+- Risk: `src/main.py` could export logically identical feature tables to byte-different Parquet files
+  when DuckDB physical row order changed, weakening reproducibility and content fingerprint checks.
+- Reproduction: create the same `ml_features` rows in different insertion orders and export through
+  the direct chain API.
+- Resolution: `src/kkbox/feature_engineering.py:319` exports from
+  `SELECT * FROM ml_features ORDER BY ALL` before the atomic file replacement.
+- Verification: `tests/test_feature_engineering.py:144` inserts users in reverse order and verifies
+  that direct Parquet output is ordered by `user_id`; the full suite reports 59 passing tests.
+
+## KKBOX-AUD-047 — Direct entrypoint could bypass the canonical stage manifest
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the first `src/main.py` composition root exported to configured
+  `data/processed/ml_features.parquet` by default, while only the canonical pipeline runner records
+  the `features.json` stage manifest.
+- Risk: a direct run could replace the canonical feature artifact without updating its recorded
+  input hash, schema, row count, or content fingerprint. `pipeline verify` would fail closed, but the
+  artifact and manifest would remain inconsistent until the pipeline ran again.
+- Reproduction: run the initial entrypoint without arguments after a valid canonical features stage,
+  then compare the Parquet fingerprint with `manifests/stages/features.json`.
+- Resolution: direct execution now builds and validates the DuckDB table without exporting by
+  default. Export requires an explicit `--output` path, whose help text and feature-engineering guide
+  warn that it does not update pipeline manifests; canonical output remains owned by
+  `kkbox pipeline run --from features --to features`.
+- Verification: `tests/test_main_entrypoint.py` proves both the no-export default and explicit-output
+  forwarding; CLI help exposes only the opt-in `--output` interface.
+
+## KKBOX-AUD-048 — Version pairs were modeled as horizontal key joins
+
+- Severity: High
+- Status: resolved
+- Evidence: the proposed fluent usage applied `LEFT JOIN` semantics to train, transaction, and log
+  version pairs, but `.deprecated/src-legacy-2026-08-06/main.py:157` defines their migration as
+  version-aware row concatenation, with v2 precedence only for duplicate train users.
+- Risk: joining two transaction or log histories on a user key creates a many-to-many expansion and
+  colliding value columns. Joining train versions also loses the explicit v2-precedence rule.
+- Reproduction: join two transaction tables containing multiple rows for the same `msno`; the output
+  row count becomes the product of the per-user row counts instead of their sum.
+- Resolution: `src/kkbox/transforms.py:177` implements schema-checked `concat_tables()` with optional
+  deterministic key precedence. `src/kkbox/transforms.py:256` reserves `merge_table()` for a true
+  two-table join and rejects ambiguous non-key columns.
+- Verification: `tests/test_database_transforms.py:45` proves deterministic v2 precedence and source
+  removal; `tests/test_database_transforms.py:81` proves an ambiguous version join fails without
+  changing either source table.
+
+## KKBOX-AUD-049 — Proposed raw identifiers did not match the canonical data contract
+
+- Severity: High
+- Status: resolved
+- Evidence: `configs/raw_sources.toml` declares `msno` as the shared entity key and
+  `sample_submission_zero` as the v1 submission name, while the proposed chain used `member_id`,
+  `id`, `transaction_id`, `log_id`, and `sample_submission` before creating those columns.
+- Risk: the chain either fails on missing columns or combines unrelated identifier domains into one
+  mapping, making cross-table intersection and downstream user features invalid.
+- Reproduction: inspect the Parquet schemas declared in `configs/raw_sources.toml`, then attempt the
+  proposed merge or ID-map calls against a newly initialized raw work database.
+- Resolution: `src/kkbox/transforms.py:309` requires explicit `(table, source_column)` pairs, validates
+  every source column, builds one deterministic full-domain map, and rejects anything other than the
+  exact `int` or `str` ID type. The documented canonical example maps `msno` consistently.
+- Verification: `tests/test_database_transforms.py:119` proves two tables share one stable full-domain
+  integer mapping before their common-user intersection is applied.
+
+## KKBOX-AUD-050 — Epoch-offset conversion was incompatible with YYYYMMDD raw dates
+
+- Severity: High
+- Status: resolved
+- Evidence: `configs/raw_sources.toml` declares transaction, expiry, registration, and log dates as
+  encoded `BIGINT` fields, and the archived converter parses them with `%Y%m%d`; treating values such
+  as `20170331` as days since 1970 produces an unrelated timestamp.
+- Risk: transaction order, membership windows, churn boundaries, and every time-derived ML feature
+  become invalid even though the conversion itself may complete successfully.
+- Reproduction: compare parsing `20170331` with `%Y%m%d` against adding 20,170,331 days to the Unix
+  epoch.
+- Resolution: `src/kkbox/transforms.py:813` separates encoded-format parsing from numeric-offset mode
+  and rejects mixing the two. The KKBox usage guide explicitly selects `format="%Y%m%d"`.
+- Verification: `tests/test_database_transforms.py:202` converts two encoded dates and verifies their
+  exact exported calendar values.
+
+## KKBOX-AUD-051 — preserve_order was described as a universal row-order guarantee
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the proposed option claimed that every operation would always retain order, while joins,
+  aggregation, and SQL relations have no stable semantic row order without an explicit ordering key.
+- Risk: downstream fingerprints or sequence logic could accidentally depend on physical insertion
+  order and change across equivalent executions.
+- Reproduction: construct the same joined relation with different physical input orders and read it
+  without `ORDER BY`.
+- Resolution: `src/kkbox/transforms.py:48` maps the option only to DuckDB's
+  `preserve_insertion_order` setting. `docs/feature-engineering.md:161` states that semantic ordering
+  still requires `ORDER BY`, and deterministic Parquet export retains its explicit sort.
+- Verification: `tests/test_database_transforms.py:28` proves temp-database continuation preserves
+  the source database, while `tests/test_feature_engineering.py:144` independently verifies sorted
+  feature export.
+
+## KKBOX-AUD-052 — Direct map_columns bypassed the protected user key
+
+- Severity: High
+- Status: resolved
+- Evidence: dedicated reviewer reproduction called the inherited public
+  `FeatureEngineer.map_columns()` directly and changed `user_id`, bypassing the protection that only
+  existed in the convenience `map()` dispatcher.
+- Risk: remapping the user key in one relation breaks cross-table identity, user-grain validation,
+  and every downstream join without necessarily changing row count.
+- Reproduction: create `features(user_id=1)` and call `map_columns(cols=("user_id",), ...)`; the
+  reviewed implementation changed the stored key to `2`.
+- Resolution: `src/kkbox/transforms.py:28` defines a shared protected-column hook,
+  `src/kkbox/feature_engineering.py:42` declares `user_id` protected for every generic mapping entry
+  point, and `src/kkbox/transforms.py:702` checks it before opening a write transaction.
+- Verification: `tests/test_database_transforms.py:281` invokes both `map()` and direct
+  `map_columns()` and proves each fails while the original user key remains unchanged.
+
+## KKBOX-AUD-053 — Duplicate rename sources were silently collapsed
+
+- Severity: Medium
+- Status: resolved
+- Evidence: dedicated reviewer reproduction passed `[("a", "x"), ("a", "y")]`; converting the
+  mapping to a dictionary silently retained only the final destination and produced `y` without
+  reporting that `x` was discarded.
+- Risk: generated transform specifications can appear to execute successfully while producing a
+  schema different from the requested mapping.
+- Reproduction: create a table with column `a`, then pass the duplicate-source mapping to
+  `rename_col()` and inspect the resulting schema.
+- Resolution: `src/kkbox/transforms.py:508` validates source-name uniqueness before building the
+  lookup dictionary or opening a write transaction.
+- Verification: `tests/test_database_transforms.py:189` proves the duplicate mapping raises and the
+  original table remains byte-for-byte logically unchanged.
+
+## KKBOX-AUD-054 — Target entrypoint expected a nonexistent raw DuckDB
+
+- Severity: High
+- Status: resolved
+- Evidence: direct execution failed in `set()` because the initial target reference used
+  cwd-relative `../data/raw/kkbox.duckdb`, while the then-current `docs/data-layout.md` defined
+  `data/raw/*.parquet` as the canonical source layer and no raw DuckDB existed there.
+- Risk: the advertised fluent example could never start from a valid migrated checkout. Changing
+  only `../data` to `data` would still fail because it would continue to require the retired raw DB
+  representation.
+- Reproduction: from the repository root, run the initial `src/main_target.py`; `Path("../data")`
+  resolves outside the repository and `FeatureEngineer.set()` raises `source database does not
+  exist`.
+- Resolution: the first fix used `PipelineConfig`; `KKBOX-AUD-063` removes that unnecessary layer.
+  `src/main_target.py` now resolves fixed paths from `__file__` and directly copies the canonical raw
+  DuckDB to its work path before mutation.
+- Verification: `tests/test_main_target_entrypoint.py` creates a nine-table canonical raw DuckDB,
+  executes a copy of the direct script from another working directory, and verifies stable IDs, v2
+  train precedence, date/gender conversion, raw immutability, and the sanitized exported DuckDB.
+
+## KKBOX-AUD-055 — Target output collision was detected after expensive processing
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the first corrected target chain delegated output collision detection to the final
+  `export_database()` call, after raw summaries, merges, ID mapping, intersection, and conversion had
+  already processed the large datasets.
+- Risk: a rerun without `--force` could spend hours and substantial temporary storage only to fail
+  because `kkbox.merged.duckdb` already existed. A caller could also accidentally place mutable work
+  or output state inside the immutable `data/raw` layer.
+- Reproduction: create the output DB path, invoke the initial corrected target entrypoint without
+  `--force`, and observe that the collision is reached only after the preceding chain completes.
+- Resolution: `src/main_target.py:31` validates distinct work/output paths, rejects both paths inside
+  canonical `raw_dir`, and checks output collision before constructing `FeatureEngineer` or reading
+  any Parquet source.
+- Verification: `tests/test_main_target_entrypoint.py:143` supplies an incomplete config deliberately
+  and proves all three unsafe path cases fail during preflight, before source configuration is read.
+- Supersession: `KKBOX-AUD-063` removes the parameterized entrypoint. The direct example uses fixed,
+  script-relative raw/work paths and explicitly replaces only its two disposable work databases.
+
+## KKBOX-AUD-056 — Canonical raw representation did not match the fluent entrypoint
+
+- Severity: High
+- Status: resolved
+- Evidence: the repository had nine canonical Parquet files but `FeatureEngineer.set()` requires an
+  existing DuckDB. The first target script therefore either referenced a nonexistent DB or had to
+  recreate seven raw tables on every run. `configs/raw_sources.toml:3` now declares one canonical
+  DB and lines 4-14 require all nine configured sources, including both sample submissions.
+- Risk: the advertised fluent entrypoint could not start, raw ingestion logic was duplicated, and a
+  partial ad-hoc import could silently omit a source table.
+- Reproduction: remove `data/raw/kkbox.duckdb` and execute `src/main_target.py`; the original chain
+  fails in `set()` with `source database does not exist`.
+- Resolution: `src/kkbox/raw.py:354` builds `kkbox.partial.duckdb`, validates every Parquet and table,
+  atomically publishes the DB at line 436, revalidates its SHA-256 and fingerprints at line 438, and
+  only then removes the Parquets. `src/kkbox/pipeline.py:390` copies the canonical DB to a work path
+  before renaming or transforming tables.
+- Verification: production pack created a 13,280,227,328-byte DB with SHA-256
+  `01123aac4cd94a7af4cf0b3afc24de0acc0a089a5e8eaac122119c174f052441`. Independent `raw verify`
+  passed; read-only inspection found exactly nine tables and zero Parquet, partial, or WAL files.
+
+## KKBOX-AUD-057 — Target database leaked sample-submission tables
+
+- Severity: High
+- Status: resolved
+- Evidence: after the raw DB contract expanded from seven to nine tables, `set()` copied both sample
+  submissions into the mutable target DB. The merge chain removed only the seven modeling inputs,
+  so a full-database export retained the two unrelated submission tables.
+- Risk: downstream researchers could mistake prediction templates for model inputs, and the target
+  artifact contract depended on incidental raw tables.
+- Reproduction: start `build_merged_database()` from a nine-table raw fixture and inspect `SHOW
+  TABLES` on its output; the first implementation included `sample_submission_zero` and
+  `sample_submission_v2`.
+- Resolution: `src/main_target.py:126`-`127` drops both sample tables in the fluent chain immediately
+  before summary and export.
+- Verification: `tests/test_main_target_entrypoint.py:80` adds both sample tables to the raw fixture;
+  lines 115-118 assert the output contains only four merged tables and `user_id_map`. The dedicated
+  reviewer reproduced the leak, verified the fix, and approved the batch.
+
+## KKBOX-AUD-058 — Pack-resume path could accept an unconfigured Parquet
+
+- Severity: Medium
+- Status: resolved
+- Evidence: fresh packing compared the actual and configured Parquet sets, but the
+  `canonical_parquet_pending_removal` recovery branch initially jumped directly from DB validation
+  to deletion. An extra Parquet survived while the manifest was finalized as canonical.
+- Risk: an interrupted migration could report success while `data/raw/` still contained an unknown,
+  unverified data file.
+- Reproduction: publish a valid tiny DB and pending-removal manifest, restore its source Parquet, add
+  `extra.parquet`, and resume `pack_database()`.
+- Resolution: `src/kkbox/raw.py:342` centralizes the fail-closed set check; the fresh path requires
+  every configured Parquet, while lines 366-369 allow already deleted configured files during resume
+  but reject every unknown file.
+- Verification: `tests/test_raw_transaction.py:181` reproduces the interrupted state and proves the
+  extra file prevents finalization without deleting either Parquet.
+
+## KKBOX-AUD-059 — Canonical DuckDB WAL was outside the raw integrity contract
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the first pack implementation cleaned only the partial DB WAL. A stale
+  `kkbox.duckdb.wal` could remain beside a replaced canonical DB, and `raw verify` did not inspect it.
+- Risk: the visible DB and its lock manifest could disagree with pending WAL state; later DuckDB
+  access could recover untracked changes or fail nondeterministically.
+- Reproduction: create a valid packed DB, add `kkbox.duckdb.wal`, then run `verify()` or force-pack.
+- Resolution: `src/kkbox/raw.py:357` refuses packing while a canonical WAL exists, and lines 680-696
+  reject any raw `*.duckdb.wal` before opening and validating the canonical DB.
+- Verification: `tests/test_raw_transaction.py:201` proves both verification and force-pack fail on
+  the sidecar. Production post-pack inspection found zero WAL files.
+
+## KKBOX-AUD-060 — New raw DB fields broke the streaming CSV converter contract
+
+- Severity: Medium
+- Status: resolved
+- Evidence: `RawConfig.load()` initially indexed `raw["database"]` and
+  `raw["database_sources"]` unconditionally. The isolated stream-worker test uses a minimal raw TOML
+  because archive-to-Parquet conversion does not otherwise need DB packing fields; it failed with
+  `KeyError: 'database'`.
+- Risk: recovery from archives could fail before reading stdin, even though the main nine-source
+  project config worked.
+- Reproduction: run `python -m kkbox.stream_csv_to_parquet` with the minimal TOML in
+  `tests/test_stream_worker.py`.
+- Resolution: `src/kkbox/config.py:61` defaults the DB name to `kkbox.duckdb`, and lines 64-66 default
+  its table list to all declared sources. Explicit production values remain authoritative.
+- Verification: the previously failing stream-worker test passes; the final full suite is 65 passed
+  and `ruff check .` passes.
+
+## KKBOX-AUD-061 — Source manifest statuses remained canonical after Parquet deletion
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the initial finalizer changed only `database.status`; existing per-source records still
+  said `canonical` and retained no explicit indication that their Parquet files had been removed.
+  A deletion interrupted midway could also record only the files removed during the final retry.
+- Risk: provenance consumers could infer that raw Parquets still existed or receive an incomplete
+  deletion history even though the canonical representation had changed.
+- Reproduction: pack a tiny source, then compare `sources.tiny.status` and `database.parquet_removed`
+  with the files actually present; repeat after simulating an interruption during deletion.
+- Resolution: `src/kkbox/raw.py:315` records the full configured removal set on every attempt and
+  lines 326-338 atomically mark every source `packed_into_database`, set `parquet_present=false`, and
+  attach a common removal timestamp while preserving the former Parquet hashes as provenance.
+- Verification: `tests/test_raw_transaction.py:139` asserts the source lifecycle transition. The
+  production manifest reports all nine sources as `packed_into_database` with
+  `parquet_present=false`.
+
+## KKBOX-AUD-062 — Normal startup instructions reran the one-time pack command
+
+- Severity: Low
+- Status: resolved
+- Evidence: the first documentation edit placed `raw pack` in the normal start sequence even though
+  the command intentionally refuses to overwrite an existing canonical DB without `--force`.
+- Risk: every post-migration setup attempt would stop at a correct collision guard, making a healthy
+  project look broken and encouraging unnecessary force replacement.
+- Reproduction: with the verified `data/raw/kkbox.duckdb` present, follow the initial README command
+  block and observe `raw database already exists` at the pack step.
+- Resolution: `README.md` and `docs/data-layout.md` keep inventory and verification in normal startup,
+  and document `raw pack` separately as a one-time complete-Parquet migration command.
+- Verification: the normal command sequence no longer invokes pack; the recovery sequence explicitly
+  orders `raw convert` before `raw pack` and documents the no-implicit-overwrite contract.
+
+## KKBOX-AUD-063 — Target example was expanded into a config-driven CLI
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the requested example was a short, visible `FeatureEngineer(...).set().concat_tables()`
+  chain. The migration replaced it with `PipelineConfig`, `argparse`, a builder function, path
+  parameters, and output policy flags that belong to the canonical pipeline runner.
+- Risk: the example no longer demonstrated the fluent API at a glance and duplicated orchestration
+  responsibilities already owned by `kkbox pipeline`.
+- Reproduction: inspect `src/main_target.py` at commit `16f82cd`; transformation operations were
+  nested inside `build_merged_database()` and reached only through config-derived aliases and CLI.
+- Resolution: `src/main_target.py` is again one direct top-level chain. The only migration-required
+  changes are script-relative paths, the canonical raw DB input, disposable work/output paths, and
+  removal of sample-submission tables before export.
+- Verification: `tests/test_main_target_entrypoint.py` asserts the file has no `PipelineConfig`,
+  `argparse`, or builder wrapper, then executes the exact script against a nine-table fixture and
+  proves the canonical raw DB is unchanged.
+
+## KKBOX-AUD-064 — Fluent transforms had no target-level execution evidence
+
+- Severity: Medium
+- Status: resolved
+- Evidence: public `FeatureEngineer` methods previously returned only success or an exception. A
+  long table rewrite did not identify the table and columns being scanned, expose progress, or show
+  whether row counts, schema, NULLs, cardinality, or content changed.
+- Risk: expensive production transforms could appear stalled, and an unexpected row or value change
+  required separate ad hoc queries after the method had already completed or rolled back.
+- Reproduction: run a `map()`, `filter()`, or relational transform from the fluent chain before this
+  change and inspect stdout and the engineer instance; neither contains before/after evidence.
+- Resolution: `src/kkbox/transforms.py:990` wraps concrete chain methods with start, target overview,
+  progress heartbeat, final overview, comparison, and completion/error events. Column profiles at
+  `src/kkbox/transforms.py:1192` record type, NULL count, approximate distinct count, range, and an
+  order-independent value fingerprint. Detached structured records remain available through
+  `operation_history`; `log_steps=False` and `profile_columns=False` provide explicit cost controls.
+- Verification: `tests/test_database_transforms.py:297` verifies target-column output and structured
+  comparison, line 345 verifies failed-operation evidence after rollback, and line 364 verifies the
+  logging opt-out. The executable target fixture also asserts representative chain-stage logs.
+
+## KKBOX-AUD-065 — Console output failure could change transform behavior
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the first observation wrapper called unguarded `print(..., flush=True)` before, during,
+  and after every transform. A closed stdout pipe could raise `BrokenPipeError` before SQL execution
+  or replace the original transform exception while emitting its error report.
+- Risk: piping a long job to a consumer that exits early could abort valid database work, while an
+  error-reporting failure could hide the actual DuckDB failure and its rollback result.
+- Reproduction: replace `builtins.print` with a function that raises `BrokenPipeError`, then execute a
+  successful `sql()` followed by a failing `sql()`.
+- Resolution: `src/kkbox/transforms.py:1431` treats console emission as best-effort, disables later
+  output after the first stream failure, and keeps structured `operation_history` independent from
+  stdout. `summary()` and `table_summary()` route their human-readable rows through the same emitter.
+- Verification: `tests/test_database_transforms.py:375` proves a closed console neither aborts a
+  summary or successful update nor masks the following `FeatureEngineeringError`. The dedicated
+  reviewer found the remaining raw summary `print()` on the first re-review and approved only after
+  that path was covered.
+
+## KKBOX-AUD-066 — Target example drifted from the merged-table naming contract
+
+- Severity: Medium
+- Status: resolved
+- Evidence: an intermediate edit changed the direct target's destinations from `train_merge`,
+  `transactions_merge`, `user_logs_merge`, and `members_merge` to the raw-style singular names, then
+  changed its integration test to accept that output. `src/kkbox/pipeline.py:32` still defines the
+  canonical merged-table names, and ML feature stages consume those names.
+- Risk: the example completed successfully but its exported DuckDB could not feed the established
+  merge-to-feature contract without another rename migration.
+- Reproduction: execute the intermediate target and run `SHOW TABLES`; no `*_merge` relation exists.
+- Resolution: `src/main_target.py:10` keeps the direct top-level fluent chain while restoring one
+  shared `merged_tables` tuple and all downstream references to the canonical `*_merge` names.
+- Verification: `tests/test_main_target_entrypoint.py` executes the exact target, verifies all four
+  merged relations and their values, and now also checks representative method logs. The dedicated
+  reviewer identified the drift before commit.
+
+## KKBOX-AUD-067 — FeatureEngineer encoded one KKBox workflow as methods
+
+- Severity: Medium
+- Status: resolved
+- Evidence: `FeatureEngineer` exposed `last_transaction()`, `membership_history()`, `filter_logs()`,
+  `assemble()`, `validate()`, `run()`, and grouped `build_*()` methods. Each method hard-coded one
+  historical function, input table names, output table name, and user-grain policy.
+- Risk: the fluent API looked reusable but could only express one research workflow. Changing a
+  table name or inserting a new feature function required editing the class, its operation-scope
+  switch, every convenience method, and all callers in parallel.
+- Reproduction: before this migration, attempt to run an arbitrary database callable with explicit
+  required/output tables and key parity; no generic method could represent that contract.
+- Resolution: `src/kkbox/feature_engineering.py:46` replaces every domain-specific feature method
+  with `apply(function, requires, produces, kwargs, key, reference_table, ...)`. The class now owns
+  reusable precondition, output, non-empty, key-uniqueness, reference-key parity, logging, and error
+  boundaries; domain order lives in composition roots. The former hard-coded user-grain helper is
+  generalized at `src/kkbox/feature_engineering.py:463`.
+- Verification: `tests/test_feature_engineering.py:39` covers callable arguments, input/output
+  contracts, validation-only calls, structured target logs, and key parity. Line 144 proves the old
+  domain methods are absent. `tests/test_main_migrated_entrypoint.py` verifies the eight-step legacy
+  order is expressed only through `apply()` and does not copy the complete database.
+
+## KKBOX-AUD-068 — Migrated direct entrypoint could stale the feature manifest
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the first `src/main_migrated.py` revision unconditionally exported to the canonical
+  `data/processed/ml_features.parquet`, but the direct script does not write
+  `manifests/stages/features.json`.
+- Risk: a research run could replace the canonical Parquet while leaving the manifest's input hash,
+  row count, schema, and content fingerprint tied to the previous artifact.
+- Reproduction: run the initial migrated entrypoint after a manifest-backed feature stage, then
+  compare the resulting Parquet fingerprint with `features.json`.
+- Resolution: the direct composition now exports to the isolated research artifact
+  `data/processed/ml_features.migrated.parquet`. Only the canonical pipeline owns
+  `ml_features.parquet` and its stage manifest.
+- Verification: `tests/test_main_migrated_entrypoint.py:134` asserts the isolated output path, and
+  `docs/feature-engineering.md:239` distinguishes the research artifact from canonical output.
+
+## KKBOX-AUD-069 — Canonical pipeline feature contracts lacked direct regression coverage
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the eight generic `apply()` contracts are intentionally visible in `src/main.py`,
+  `src/main_migrated.py`, and `src/kkbox/pipeline.py`, but only the two direct entrypoints originally
+  had sequence tests.
+- Risk: a `requires`, `produces`, key, reference table, or function-order edit in `_run_features()`
+  could diverge from the reviewed feature process while entrypoint tests still passed.
+- Reproduction: change one `_run_features()` contract before this fix and run the former suite; no
+  test compared the canonical pipeline chain with the expected eight contracts.
+- Resolution: `tests/test_pipeline.py:291` now replaces only the execution boundary and asserts every
+  function and complete contract dictionary passed by `_run_features()`. The direct chains remain
+  explicit for research readability instead of introducing a domain-specific FeatureEngineer method.
+- Verification: the focused pipeline regression test and the full migration-scoped suite pass.
+  The dedicated migration reviewer rechecked both resolved findings and approved the batch with no
+  remaining Blocker, High, or Medium finding.
+
+## KKBOX-AUD-070 — Temporary DuckDB copies and failed partial copies could leak disk space
+
+- Severity: High
+- Status: resolved
+- Evidence: `set(temp_db_path=...)` previously changed the active database path but did not retain
+  ownership metadata, expose a cleanup boundary, or register finalization. `_copy_database()` also
+  removed an old partial only before copying, so an interrupted or disk-full copy could leave a
+  large `<temp>.duckdb.partial` file behind.
+- Risk: KKBox work databases are tens of gigabytes. Repeated exploratory chains or one failed copy
+  could exhaust the drive even though every artifact was intended to be disposable.
+- Reproduction: create a chain with `temp_db_path`, release the last `FeatureEngineer` reference, or
+  force `shutil.copy2()` to fail after writing its destination. Before this fix the temp database or
+  partial remained on disk.
+- Resolution: `src/kkbox/transforms.py:40` tracks owned database artifacts, while `close()`, context
+  exit, and `weakref.finalize` delete `.duckdb`, `.wal`, and `.partial` files. Overwrite removes the
+  stale disposable destination before copying to avoid double-disk occupancy, and copy cleanup now
+  runs in `finally`.
+- Verification: `tests/test_database_transforms.py:57` covers lifetime finalization and context
+  cleanup; `tests/test_database_transforms.py:91` simulates a disk-full partial copy. The target
+  integration test proves `kkbox.tmp.duckdb` and its WAL are absent after process exit.
+
+## KKBOX-AUD-071 — Temp cleanup initially hid main_target semantic regressions from its test
+
+- Severity: Medium
+- Status: resolved
+- Evidence: after making `kkbox.tmp.duckdb` lifetime-owned, the first target integration revision
+  asserted only process success, generic log headings, raw hash stability, and final temp absence.
+  It no longer inspected the merged table contents that the former persistent-output test checked.
+- Risk: uncommenting an example-only stage or changing merge precedence could pass while producing
+  different research tables, because the only database containing the evidence was already deleted.
+- Reproduction: alter an active merge or enable ID mapping in a copied `main_target.py`; the initial
+  cleanup-focused test could still pass when the generic headings remained present.
+- Resolution: `tests/test_main_target_entrypoint.py:69` keeps the test copy alive long enough to
+  write a small semantic report, then verifies table membership, v2 train precedence, raw member
+  values, transaction/log row counts, commented-stage absence, and final temp cleanup.
+- Verification: the dedicated target integration test passes against a real temporary DuckDB.
+
+## KKBOX-AUD-072 — Target-entrypoint documentation still promised a disabled persistent export
+
+- Severity: Low
+- Status: resolved
+- Evidence: the target section stated that `src/main_target.py` exported
+  `data/work/kkbox.merged.duckdb`, although the current export and later transform examples are
+  commented and the owned `kkbox.tmp.duckdb` is deleted when the expression ends.
+- Risk: a researcher could wait for or depend on an artifact that the active script never creates.
+- Reproduction: execute the current target script and compare its artifacts with the former target
+  section in `docs/feature-engineering.md`.
+- Resolution: `docs/feature-engineering.md:235` now lists only the active merge/summary behavior,
+  identifies the commented examples, explains automatic temp cleanup, and requires explicit export
+  for a persistent research artifact.
+- Verification: documentation, source, and the target integration assertions now describe the same
+  lifecycle.
+
+## KKBOX-AUD-073 — Temp-space optimization could delete a valid persistent export on failure
+
+- Severity: High
+- Status: resolved
+- Evidence: the first AUD-070 fix made `_copy_database()` delete an overwrite destination before
+  copying. That helper serves both disposable `set(temp_db_path=...)` copies and persistent
+  `export_database()` outputs.
+- Risk: if `shutil.copy2()` failed from disk exhaustion or I/O error, a previously valid persistent
+  export had already been removed even though its replacement never completed.
+- Reproduction: create a valid exported DuckDB, force `copy2()` to fail after starting a replacement,
+  then call `export(db_path=destination, overwrite=True)`. The dedicated reviewer reproduced the
+  old destination disappearing in the initial cleanup revision.
+- Resolution: `src/kkbox/transforms.py:1835` now accepts an explicit `discard_existing` policy.
+  Only owned temp setup passes it at `src/kkbox/transforms.py:214`; persistent exports retain their
+  prior destination until the partial copy succeeds and `os.replace()` commits it.
+- Verification: `tests/test_database_transforms.py:113` forces a disk-full export failure and proves
+  the old destination remains readable while the failed partial is removed. Temp-copy cleanup keeps
+  its separate regression coverage.
+
+## KKBOX-AUD-074 — A selected first summary could poison the global chain baseline
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the first consolidated-summary revision stored only the tables selected by
+  `table_summary()` as `_chain_summary_baseline` at `src/kkbox/transforms.py:285`.
+- Risk: if tables `a` and `b` already existed and the first checkpoint selected only `a`, a later
+  full `summary()` reported `b` as newly created. The visual comparison and `operation_history`
+  therefore disagreed with the actual chain provenance.
+- Reproduction: call `table_summary(("a",))` before the first `summary()` on a database that already
+  contains both tables.
+- Resolution: the first summary checkpoint now profiles every relation into the immutable chain
+  baseline while keeping the current selected summary, rendering, and history scope narrow.
+- Verification: `tests/test_database_transforms.py:461` proves the previously unselected
+  `second_table` remains `retained`; the dedicated migration reviewer reproduced the original bug
+  and approved the corrected boundary on re-review.
+
+## KKBOX-AUD-075 — Logged numeric ranges used lexical string ordering
+
+- Severity: Medium
+- Status: resolved
+- Evidence: the former profile query applied `min()` and `max()` after casting each value to
+  `VARCHAR`. Numeric values such as `2` and `10` were therefore compared lexically.
+- Risk: feature-quality logs could present a false minimum or maximum and mislead outlier checks,
+  range validation, and downstream feature-engineering decisions without changing the data itself.
+- Reproduction: summarize an integer column containing `2` and `10`; the former query treated
+  `10` as lexically lower than `2`.
+- Resolution: `src/kkbox/transforms.py:1312` computes min/max in the source type and casts only the
+  aggregate result for generic display. Summary profiles also report exact NULL count/percentage,
+  approximate unique count, and dtype in the same row.
+- Verification: `tests/test_database_transforms.py:409` asserts baseline range `2 → 10`, current
+  range `20 → 100`, NULL percentages, and content change across summary checkpoints.
+
+## KKBOX-AUD-076 — Observability documentation omitted emitted comparison metrics
+
+- Severity: Low
+- Status: resolved
+- Evidence: after the metric-column rendering change, `docs/feature-engineering.md:51` showed only
+  `Table`, `Rows`, and `Columns`, while `src/kkbox/transforms.py:1499` also emitted `State` and
+  `Schema`. The prose also retained the longer pre-change summary title.
+- Risk: researchers could build log parsers or terminal expectations from a table contract that did
+  not match runtime output.
+- Reproduction: compare the documented `map()` example with a real transform and a summary after
+  its first baseline checkpoint.
+- Resolution: the example now includes every emitted table metric, and summary wording uses
+  `BASELINE (Sxx) ↔ CURRENT`, where `Sxx` identifies the baseline STEP.
+- Verification: the dedicated migration reviewer identified the drift; the corrected documentation
+  was rechecked against the renderer and focused entrypoint output.
+
+## KKBOX-AUD-077 — Local VS Code database settings contained a personal absolute path
+
+- Severity: Low
+- Status: resolved
+- Evidence: `.vscode/settings.json:14` pointed the DuckDB extension at
+  `/Users/choehoyeong/Documents/development/KKBox/data/raw/kkbox.duckdb`.
+- Risk: committing the setting would make a fresh clone reference a nonexistent machine-specific
+  location even though the database connection itself was read-only and exposed no credentials.
+- Reproduction: open the repository from any different checkout path and select the configured
+  `kkbox` DuckDB connection.
+- Resolution: the personal setting remains local and `/.vscode/` is now excluded in `.gitignore`.
+- Verification: the dedicated migration reviewer approved `src/main_target.py` but rejected the
+  non-portable editor setting; Git status no longer offers `.vscode/settings.json` for tracking.

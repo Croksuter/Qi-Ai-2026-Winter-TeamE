@@ -1,7 +1,8 @@
-"""Transactional archive-to-Parquet conversion without materialized CSV files."""
+"""Transactional raw conversion and canonical DuckDB packing."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -28,6 +29,16 @@ _DOCUMENTED_REPLACEMENTS = {
     "member.csv": "members_v3.csv",
     "members.csv": "members_v3.csv",
 }
+
+
+def _ident(name: str) -> str:
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        raise RawDataError(f"unsafe raw table identifier: {name!r}")
+    return f'"{name}"'
+
+
+def _sql_string(value: str | Path) -> str:
+    return str(value).replace("'", "''")
 
 
 def validate_raw_documentation(config: RawConfig) -> dict[str, Any]:
@@ -164,7 +175,277 @@ def _validate_parquet(path: Path, source: RawSource) -> dict[str, Any]:
     return metadata
 
 
+def _relation_fingerprint(
+    connection: duckdb.DuckDBPyConnection,
+    relation: str,
+    columns: tuple[tuple[str, str], ...],
+) -> dict[str, str]:
+    hash_args = ", ".join(_ident(name) for name, _ in columns)
+    row_count, xor_hash, sum_hash = connection.execute(
+        f"SELECT count(*), bit_xor(hash({hash_args})), "
+        f"sum(hash({hash_args})::HUGEINT) FROM {relation}"
+    ).fetchone()
+    payload = json.dumps(
+        {
+            "row_count": row_count,
+            "schema": [{"name": name, "type": dtype} for name, dtype in columns],
+            "xor_hash": str(xor_hash),
+            "sum_hash": str(sum_hash),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    return {
+        "content_fingerprint": hashlib.sha256(payload).hexdigest(),
+        "xor_hash": str(xor_hash),
+        "sum_hash": str(sum_hash),
+    }
+
+
+def _validate_database_table(
+    connection: duckdb.DuckDBPyConnection,
+    source: RawSource,
+) -> dict[str, Any]:
+    table_sql = _ident(source.name)
+    description = connection.execute(f"DESCRIBE {table_sql}").fetchall()
+    schema = [(row[0], row[1]) for row in description]
+    if schema != list(source.columns):
+        raise RawDataError(
+            f"{source.name}: database schema mismatch; expected {list(source.columns)!r}, "
+            f"found {schema!r}"
+        )
+    row_count = connection.execute(f"SELECT count(*) FROM {table_sql}").fetchone()[0]
+    if row_count != source.expected_rows:
+        raise RawDataError(
+            f"{source.name}: expected {source.expected_rows} database rows, found {row_count}"
+        )
+    for column in source.key_columns:
+        missing = connection.execute(
+            f"SELECT count(*) FROM {table_sql} WHERE {_ident(column)} IS NULL"
+        ).fetchone()[0]
+        if missing:
+            raise RawDataError(f"{source.name}: {missing} NULL database keys in {column}")
+    if source.unique_key and source.key_columns:
+        columns = ", ".join(_ident(column) for column in source.key_columns)
+        distinct = connection.execute(
+            f"SELECT count(*) FROM (SELECT DISTINCT {columns} FROM {table_sql})"
+        ).fetchone()[0]
+        if distinct != source.expected_rows:
+            raise RawDataError(
+                f"{source.name}: expected {source.expected_rows} unique database keys, "
+                f"found {distinct}"
+            )
+    return {
+        "row_count": row_count,
+        "schema": [{"name": name, "type": dtype} for name, dtype in schema],
+        **_relation_fingerprint(connection, table_sql, source.columns),
+    }
+
+
+def _validate_raw_database(
+    config: RawConfig,
+    *,
+    expected: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if not config.database_path.is_file():
+        raise RawDataError(f"missing canonical raw database: {config.database_path}")
+    configured = set(config.database_sources)
+    declared = {source.name for source in config.sources}
+    if len(config.database_sources) != len(configured):
+        raise RawDataError("raw database sources contain duplicate table names")
+    if configured != declared:
+        raise RawDataError(
+            "raw database must contain every configured source; "
+            f"missing={sorted(declared - configured)}, "
+            f"unknown={sorted(configured - declared)}"
+        )
+
+    connection = duckdb.connect(str(config.database_path), read_only=True)
+    try:
+        actual_tables = {row[0] for row in connection.execute("SHOW TABLES").fetchall()}
+        if actual_tables != configured:
+            raise RawDataError(
+                "raw database table contract mismatch; "
+                f"expected={sorted(configured)}, found={sorted(actual_tables)}"
+            )
+        tables = {
+            name: _validate_database_table(connection, config.source(name))
+            for name in config.database_sources
+        }
+    finally:
+        connection.close()
+
+    metadata = {
+        "path": config.database_path.name,
+        "bytes": config.database_path.stat().st_size,
+        "sha256": sha256_file(config.database_path),
+        "tables": tables,
+    }
+    if expected:
+        if metadata["sha256"] != expected.get("sha256"):
+            raise RawDataError("raw database sha256 mismatch")
+        expected_tables = expected.get("tables", {})
+        if set(expected_tables) != set(tables):
+            raise RawDataError("raw database locked table set mismatch")
+        for table, actual in tables.items():
+            locked = expected_tables[table]
+            for field in (
+                "row_count",
+                "schema",
+                "content_fingerprint",
+                "xor_hash",
+                "sum_hash",
+            ):
+                if actual[field] != locked.get(field):
+                    raise RawDataError(f"raw database {table}.{field} mismatch")
+    return metadata
+
+
+def _database_inventory(config: RawConfig) -> dict[str, Any]:
+    manifest = load_json(config.lock_manifest)
+    expected = manifest.get("database")
+    if not expected:
+        raise RawDataError(f"raw database is not locked in {config.lock_manifest}")
+    actual = _validate_raw_database(config, expected=expected)
+    manifest["documentation_validation"] = validate_raw_documentation(config)
+    manifest["database"]["bytes"] = actual["bytes"]
+    return manifest
+
+
+def _finalize_parquet_removal(
+    config: RawConfig,
+    manifest: dict[str, Any],
+) -> dict[str, Any]:
+    removed = [source.output for source in config.sources]
+    for source in config.sources:
+        path = config.raw_dir / source.output
+        path.unlink(missing_ok=True)
+    remaining = [name for name in removed if (config.raw_dir / name).exists()]
+    if remaining:
+        raise RawDataError(f"failed to remove packed Parquet files: {remaining}")
+    removed_at = utc_now()
+    database = manifest["database"]
+    database["status"] = "canonical"
+    database["parquet_removed"] = removed
+    database["parquet_removed_at"] = removed_at
+    for source in config.sources:
+        record = manifest.setdefault("sources", {}).setdefault(source.name, {})
+        record["status"] = "packed_into_database"
+        record["parquet_present"] = False
+        record["parquet_removed_at"] = removed_at
+        record["database_table"] = source.name
+    manifest["updated_at"] = removed_at
+    write_json_atomic(config.lock_manifest, manifest)
+    return manifest
+
+
+def _validate_pack_parquet_set(config: RawConfig, *, require_all: bool) -> None:
+    expected = {config.source(name).output for name in config.database_sources}
+    actual = {path.name for path in config.raw_dir.glob("*.parquet")}
+    missing = expected - actual
+    unexpected = actual - expected
+    if unexpected or (require_all and missing):
+        raise RawDataError(
+            "raw Parquet set does not match the database contract; "
+            f"missing={sorted(missing)}, unexpected={sorted(unexpected)}"
+        )
+
+
+def pack_database(config: RawConfig, *, force: bool = False) -> dict[str, Any]:
+    """Pack every configured Parquet source into one verified raw DuckDB."""
+
+    canonical_wal = Path(f"{config.database_path}.wal")
+    if canonical_wal.exists():
+        raise RawDataError(
+            f"canonical raw database WAL must be recovered or removed first: {canonical_wal}"
+        )
+
+    if config.database_path.exists() and not force:
+        manifest = load_json(config.lock_manifest)
+        database = manifest.get("database", {})
+        if database.get("status") == "canonical_parquet_pending_removal":
+            _validate_raw_database(config, expected=database)
+            _validate_pack_parquet_set(config, require_all=False)
+            return _finalize_parquet_removal(config, manifest)
+        raise RawDataError(
+            f"raw database already exists: {config.database_path}; pass --force to replace it"
+        )
+
+    documentation = validate_raw_documentation(config)
+    selected = tuple(config.source(name) for name in config.database_sources)
+    _validate_pack_parquet_set(config, require_all=True)
+    parquet_metadata: dict[str, dict[str, Any]] = {}
+    for source in selected:
+        path = config.raw_dir / source.output
+        if not path.is_file():
+            raise RawDataError(f"{source.name}: missing pack input {path}")
+        parquet_metadata[source.name] = _validate_parquet(path, source)
+
+    partial = config.database_path.with_suffix(".partial.duckdb")
+    partial_wal = Path(f"{partial}.wal")
+    partial.unlink(missing_ok=True)
+    partial_wal.unlink(missing_ok=True)
+    config.raw_dir.mkdir(parents=True, exist_ok=True)
+    table_metadata: dict[str, dict[str, Any]] = {}
+    try:
+        connection = duckdb.connect(str(partial))
+        try:
+            connection.execute("PRAGMA threads=8")
+            for source in selected:
+                path = config.raw_dir / source.output
+                relation = f"read_parquet('{_sql_string(path)}')"
+                source_fingerprint = _relation_fingerprint(
+                    connection,
+                    relation,
+                    source.columns,
+                )
+                connection.execute(
+                    f"CREATE TABLE {_ident(source.name)} AS SELECT * FROM {relation}"
+                )
+                table = _validate_database_table(connection, source)
+                if table["content_fingerprint"] != source_fingerprint["content_fingerprint"]:
+                    raise RawDataError(f"{source.name}: Parquet/database fingerprint mismatch")
+                table["source_parquet"] = parquet_metadata[source.name]
+                table_metadata[source.name] = table
+                connection.execute("CHECKPOINT")
+        finally:
+            connection.close()
+
+        actual_tables = set(table_metadata)
+        if actual_tables != set(config.database_sources):
+            raise RawDataError("raw database packing did not create every configured table")
+        database = {
+            "path": config.database_path.name,
+            "bytes": partial.stat().st_size,
+            "sha256": sha256_file(partial),
+            "status": "canonical_parquet_pending_removal",
+            "tables": table_metadata,
+            "packed_at": utc_now(),
+            "excluded_sources": sorted(
+                {source.name for source in config.sources} - set(config.database_sources)
+            ),
+        }
+        manifest = load_json(
+            config.lock_manifest,
+            {"schema_version": 2, "raw_directory": "data/raw", "sources": {}},
+        )
+        manifest["schema_version"] = 2
+        manifest["database"] = database
+        manifest["documentation_validation"] = documentation
+        manifest["updated_at"] = utc_now()
+        os.replace(partial, config.database_path)
+        write_json_atomic(config.lock_manifest, manifest)
+        _validate_raw_database(config, expected=database)
+        return _finalize_parquet_removal(config, manifest)
+    except Exception:
+        partial.unlink(missing_ok=True)
+        partial_wal.unlink(missing_ok=True)
+        raise
+
+
 def inventory(config: RawConfig) -> dict[str, Any]:
+    if config.database_path.exists():
+        return _database_inventory(config)
     manifest = load_json(
         config.lock_manifest,
         {"schema_version": 1, "raw_directory": "data/raw", "sources": {}},
@@ -281,6 +562,10 @@ def _finalize_archive_removal(
 
 
 def convert(config: RawConfig, source: RawSource, force: bool = False) -> dict[str, Any]:
+    if config.database_path.exists():
+        raise RawDataError(
+            "canonical raw DuckDB already exists; archive conversion is staging-only"
+        )
     archive = config.raw_dir / source.archive
     output = config.raw_dir / source.output
     partial = output.with_suffix(".partial.parquet")
@@ -393,6 +678,23 @@ def convert_many(config: RawConfig, dataset: str | None, force: bool = False) ->
 
 
 def verify(config: RawConfig) -> dict[str, Any]:
+    if config.database_path.exists():
+        problems = []
+        for pattern in (
+            "*.parquet",
+            "*.csv",
+            "*.7z",
+            "*.partial.duckdb",
+            "*.duckdb.wal",
+        ):
+            problems.extend(
+                f"obsolete raw artifact remains: {path.name}"
+                for path in sorted(config.raw_dir.glob(pattern))
+            )
+        if problems:
+            raise RawDataError("raw verification failed:\n- " + "\n- ".join(problems))
+        return _database_inventory(config)
+
     manifest = inventory(config)
     problems: list[str] = []
     for source in config.sources:

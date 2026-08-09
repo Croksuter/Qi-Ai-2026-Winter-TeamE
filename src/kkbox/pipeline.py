@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import os
 import re
 import shutil
-import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import duckdb
 
+from kkbox._legacy import feature_steps as legacy_feature_steps
+from kkbox._legacy import pipeline_steps as legacy_pipeline_steps
 from kkbox.config import PipelineConfig, RawConfig
+from kkbox.feature_engineering import (
+    FeatureEngineer,
+    FeatureEngineeringError,
+    FeatureValidationError,
+)
 from kkbox.manifest import load_json, sha256_file, write_json_atomic
 from kkbox.raw import verify as verify_raw
 
@@ -45,28 +50,15 @@ def _sql_string(value: str | Path) -> str:
 
 
 def _load_legacy_module(config: PipelineConfig, filename: str, module_name: str) -> ModuleType:
-    cached = sys.modules.get(module_name)
-    if cached is not None:
-        return cached
-
-    source_dir = config.project_root / "src"
-    path = source_dir / filename
-    if not path.exists():
-        raise PipelineError(f"missing legacy transform module: {path}")
-    spec = importlib.util.spec_from_file_location(module_name, path)
-    if spec is None or spec.loader is None:
-        raise PipelineError(f"cannot load legacy transform module: {path}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    sys.path.insert(0, str(source_dir))
+    del config, module_name
+    modules = {
+        "main.py": legacy_pipeline_steps,
+        "feature-engineer-for-ml.py": legacy_feature_steps,
+    }
     try:
-        spec.loader.exec_module(module)
-    except Exception:
-        sys.modules.pop(module_name, None)
-        raise
-    finally:
-        sys.path.remove(str(source_dir))
-    return module
+        return modules[filename]
+    except KeyError as error:
+        raise PipelineError(f"unknown legacy transform module: {filename}") from error
 
 
 def _raw_config(config: PipelineConfig) -> RawConfig:
@@ -176,6 +168,45 @@ def _assert_common_users(db_path: Path, tables: tuple[str, ...], column: str) ->
         raise PipelineError(
             f"common-user invariant failed for {column}: counts={counts}, "
             f"set_mismatches={mismatched}"
+        )
+
+
+def _assert_feature_user_grain(
+    db_path: Path, table: str, reference_table: str = "members_merge"
+) -> None:
+    """Require one feature row for every reference user and no extra users."""
+    connection = duckdb.connect(str(db_path), read_only=True)
+    try:
+        row_count, unique_users, null_users = connection.execute(
+            f"SELECT count(*), count(DISTINCT user_id), "
+            f"count(*) FILTER (WHERE user_id IS NULL) FROM {_ident(table)}"
+        ).fetchone()
+        reference_users = connection.execute(
+            f"SELECT count(DISTINCT user_id) FROM {_ident(reference_table)}"
+        ).fetchone()[0]
+        has_set_difference = connection.execute(
+            "SELECT EXISTS ("
+            "SELECT * FROM ("
+            f"(SELECT DISTINCT user_id FROM {_ident(reference_table)} "
+            f"EXCEPT SELECT DISTINCT user_id FROM {_ident(table)}) "
+            "UNION ALL "
+            f"(SELECT DISTINCT user_id FROM {_ident(table)} "
+            f"EXCEPT SELECT DISTINCT user_id FROM {_ident(reference_table)})"
+            ") AS differences)"
+        ).fetchone()[0]
+    finally:
+        connection.close()
+
+    if (
+        null_users
+        or row_count != unique_users
+        or unique_users != reference_users
+        or has_set_difference
+    ):
+        raise PipelineError(
+            f"feature user grain failed for {table}: rows={row_count}, "
+            f"unique_users={unique_users}, null_users={null_users}, "
+            f"reference_users={reference_users}, set_difference={has_set_difference}"
         )
 
 
@@ -356,41 +387,55 @@ def _restore_checkpoint(config: PipelineConfig, stage: str) -> None:
         connection.close()
 
 
-def _initialize_raw_views(
+def _initialize_raw_tables(
     config: PipelineConfig, raw_manifest: dict[str, Any], write_manifest: bool
 ) -> None:
     _validate_version_pairs(config)
-    missing = [name for name in config.inputs.values() if not (config.raw_dir / name).exists()]
-    if missing:
-        raise PipelineError("missing canonical raw Parquet inputs: " + ", ".join(sorted(missing)))
+    if not config.raw_db.is_file():
+        raise PipelineError(f"missing canonical raw DuckDB: {config.raw_db}")
+    config.work_db.parent.mkdir(parents=True, exist_ok=True)
+    partial = config.work_db.with_suffix(".partial.duckdb")
+    partial.unlink(missing_ok=True)
+    try:
+        shutil.copy2(config.raw_db, partial)
+        os.replace(partial, config.work_db)
+    except Exception:
+        partial.unlink(missing_ok=True)
+        raise
 
     connection = duckdb.connect(str(config.work_db))
     try:
         connection.execute(f"PRAGMA threads={config.threads}")
-        for table, filename in config.inputs.items():
-            path = config.raw_dir / filename
-            connection.execute(
-                f"CREATE VIEW {_ident(table)} AS SELECT * FROM read_parquet('{_sql_string(path)}')"
+        existing = _database_objects(connection)
+        missing = sorted(set(config.inputs.values()) - existing)
+        if missing:
+            raise PipelineError(
+                "missing canonical raw DuckDB tables: " + ", ".join(missing)
             )
+        for logical_table, source_table in config.inputs.items():
+            if logical_table != source_table:
+                connection.execute(
+                    f"ALTER TABLE {_ident(source_table)} RENAME TO {_ident(logical_table)}"
+                )
     finally:
         connection.close()
     _require_tables(config.work_db, tuple(config.inputs))
 
     if write_manifest:
-        raw_by_output = {
-            record["output"]: record for record in raw_manifest.get("sources", {}).values()
-        }
+        raw_tables = raw_manifest.get("database", {}).get("tables", {})
         tables: dict[str, dict[str, Any]] = {}
-        for table, filename in config.inputs.items():
-            record = raw_by_output.get(filename)
-            if record is None or "parquet" not in record:
-                raise PipelineError(f"raw manifest has no canonical record for {filename}")
-            tables[table] = {
-                "source": filename,
-                "row_count": record["parquet"]["row_count"],
-                "schema": record["parquet"]["schema"],
-                "file_sha256": record["parquet"]["sha256"],
-                "bytes": record["parquet"]["bytes"],
+        for logical_table, source_table in config.inputs.items():
+            record = raw_tables.get(source_table)
+            if record is None:
+                raise PipelineError(
+                    f"raw manifest has no canonical DuckDB table record for {source_table}"
+                )
+            tables[logical_table] = {
+                "source_database": config.raw_db.name,
+                "source_table": source_table,
+                "row_count": record["row_count"],
+                "schema": record["schema"],
+                "content_fingerprint": record["content_fingerprint"],
             }
         _write_stage_manifest(config, "ingest", tables)
 
@@ -588,23 +633,73 @@ def _final_statistics(
 
 
 def _run_features(config: PipelineConfig) -> None:
-    feature = _load_legacy_module(
-        config, "feature-engineer-for-ml.py", "_kkbox_legacy_feature_pipeline"
-    )
     _require_tables(config.work_db, (*MERGE_TABLES, "transactions_seq"))
-    calls = (
-        (feature.create_user_last_txn, "user_last_txn"),
-        (feature.create_user_membership_history, "user_membership_history"),
-        (feature.create_user_logs_filtered, "user_logs_filtered"),
-        (feature.create_user_logs_features, "user_logs_features"),
-        (feature.create_transactions_features, "transactions_features"),
-        (feature.create_members_features, "members_features"),
-        (feature.create_ml_features, "ml_features"),
-    )
-    for function, output_table in calls:
-        function(db_path=str(config.work_db), dry_run=False)
-        _require_tables(config.work_db, (output_table,))
-    feature.validate_ml_features(db_path=str(config.work_db), table_name="ml_features")
+    try:
+        (
+            FeatureEngineer(config.work_db)
+            .apply(
+                legacy_feature_steps.create_user_last_txn,
+                requires=("members_merge", "transactions_seq"),
+                produces="user_last_txn",
+                key="user_id",
+                reference_table="members_merge",
+            )
+            .apply(
+                legacy_feature_steps.create_user_membership_history,
+                requires=("members_merge", "transactions_seq"),
+                produces="user_membership_history",
+                key="user_id",
+                reference_table="members_merge",
+            )
+            .apply(
+                legacy_feature_steps.create_user_logs_filtered,
+                requires=("user_logs_merge", "user_last_txn"),
+                produces="user_logs_filtered",
+            )
+            .apply(
+                legacy_feature_steps.create_user_logs_features,
+                requires=("user_last_txn", "user_logs_filtered"),
+                produces="user_logs_features",
+                key="user_id",
+                reference_table="members_merge",
+            )
+            .apply(
+                legacy_feature_steps.create_transactions_features,
+                requires=(
+                    "user_last_txn",
+                    "user_membership_history",
+                    "transactions_seq",
+                ),
+                produces="transactions_features",
+                key="user_id",
+                reference_table="members_merge",
+            )
+            .apply(
+                legacy_feature_steps.create_members_features,
+                requires=("members_merge", "transactions_seq"),
+                produces="members_features",
+                key="user_id",
+                reference_table="members_merge",
+            )
+            .apply(
+                legacy_feature_steps.create_ml_features,
+                requires=(
+                    "members_merge",
+                    "user_logs_features",
+                    "transactions_features",
+                    "members_features",
+                ),
+                produces="ml_features",
+                key="user_id",
+                reference_table="members_merge",
+            )
+            .apply(
+                legacy_feature_steps.validate_ml_features,
+                requires="ml_features",
+            )
+        )
+    except (FeatureEngineeringError, FeatureValidationError) as error:
+        raise PipelineError(str(error)) from error
 
     connection = duckdb.connect(str(config.work_db))
     try:
@@ -638,9 +733,9 @@ def run_pipeline(
     _reset_work_database(config)
 
     if start == 0:
-        _initialize_raw_views(config, raw_manifest, write_manifest=True)
+        _initialize_raw_tables(config, raw_manifest, write_manifest=True)
     elif start == 1:
-        _initialize_raw_views(config, raw_manifest, write_manifest=False)
+        _initialize_raw_tables(config, raw_manifest, write_manifest=False)
     else:
         _restore_checkpoint(config, STAGES[start - 1])
 

@@ -1,10 +1,12 @@
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import duckdb
 import pytest
 
+import kkbox.pipeline as pipeline_module
 from kkbox.config import PipelineConfig
 from kkbox.pipeline import (
     PipelineError,
@@ -12,6 +14,7 @@ from kkbox.pipeline import (
     _export_table,
     _filter_mapped_churn_transition,
     _final_statistics,
+    _initialize_raw_tables,
     _load_legacy_module,
     _require_tables,
     _table_metadata,
@@ -23,6 +26,7 @@ def _config(tmp_path: Path, **verification: int) -> PipelineConfig:
     return PipelineConfig(
         project_root=tmp_path,
         raw_dir=tmp_path / "data" / "raw",
+        raw_db=tmp_path / "data" / "raw" / "kkbox.duckdb",
         stages_dir=tmp_path / "data" / "stages",
         processed_dir=tmp_path / "data" / "processed",
         work_db=tmp_path / "data" / "work" / "kkbox.duckdb",
@@ -101,6 +105,52 @@ def test_missing_or_empty_stage_table_is_fatal(tmp_path: Path) -> None:
         _require_tables(db_path, ("missing_table",))
     with pytest.raises(PipelineError, match="are empty"):
         _require_tables(db_path, ("empty_table",))
+
+
+def test_initialize_raw_tables_copies_database_and_renames_work_tables(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    config.raw_db.parent.mkdir(parents=True)
+    inputs = {
+        "raw_members_v3": "members_v3",
+        "raw_train_v1": "train",
+        "raw_train_v2": "train_v2",
+        "raw_transactions_v1": "transactions",
+        "raw_transactions_v2": "transactions_v2",
+        "raw_user_logs_v1": "user_logs",
+        "raw_user_logs_v2": "user_logs_v2",
+    }
+    connection = duckdb.connect(str(config.raw_db))
+    try:
+        for source_table in inputs.values():
+            connection.execute(
+                f'CREATE TABLE "{source_table}" AS SELECT 1::BIGINT AS value'
+            )
+    finally:
+        connection.close()
+    config = replace(
+        config,
+        inputs=inputs,
+        version_pairs={
+            "train": ("raw_train_v1", "raw_train_v2"),
+            "transactions": ("raw_transactions_v1", "raw_transactions_v2"),
+            "user_logs": ("raw_user_logs_v1", "raw_user_logs_v2"),
+        },
+    )
+
+    _initialize_raw_tables(config, {"database": {"tables": {}}}, write_manifest=False)
+
+    raw_connection = duckdb.connect(str(config.raw_db), read_only=True)
+    work_connection = duckdb.connect(str(config.work_db), read_only=True)
+    try:
+        assert {row[0] for row in raw_connection.execute("SHOW TABLES").fetchall()} == set(
+            inputs.values()
+        )
+        assert {row[0] for row in work_connection.execute("SHOW TABLES").fetchall()} == set(
+            inputs
+        )
+    finally:
+        raw_connection.close()
+        work_connection.close()
 
 
 def test_common_user_invariant_compares_sets_not_only_counts(tmp_path: Path) -> None:
@@ -238,6 +288,100 @@ def test_reversed_stage_range_fails_before_execution(tmp_path: Path) -> None:
         run_pipeline(_config(tmp_path), from_stage="features", to_stage="merge")
 
 
+def test_feature_stage_uses_the_generic_apply_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, tuple[object, ...], dict[str, object]]] = []
+
+    class FakeFeatureEngineer:
+        def __init__(self, db_path: Path) -> None:
+            calls.append(("init", (db_path,), {}))
+
+        def apply(self, *args: object, **kwargs: object) -> "FakeFeatureEngineer":
+            calls.append(("apply", args, kwargs))
+            return self
+
+    class FakeConnection:
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(pipeline_module, "FeatureEngineer", FakeFeatureEngineer)
+    monkeypatch.setattr(pipeline_module, "_require_tables", lambda *args: None)
+    monkeypatch.setattr(pipeline_module.duckdb, "connect", lambda *args: FakeConnection())
+    monkeypatch.setattr(pipeline_module, "_final_statistics", lambda *args: {})
+    monkeypatch.setattr(pipeline_module, "_export_table", lambda *args: {})
+    monkeypatch.setattr(pipeline_module, "_write_stage_manifest", lambda *args: None)
+
+    config = _config(tmp_path)
+    pipeline_module._run_features(config)
+
+    assert calls[0] == ("init", (config.work_db,), {})
+    apply_calls = calls[1:]
+    assert [call[1][0] for call in apply_calls] == [
+        pipeline_module.legacy_feature_steps.create_user_last_txn,
+        pipeline_module.legacy_feature_steps.create_user_membership_history,
+        pipeline_module.legacy_feature_steps.create_user_logs_filtered,
+        pipeline_module.legacy_feature_steps.create_user_logs_features,
+        pipeline_module.legacy_feature_steps.create_transactions_features,
+        pipeline_module.legacy_feature_steps.create_members_features,
+        pipeline_module.legacy_feature_steps.create_ml_features,
+        pipeline_module.legacy_feature_steps.validate_ml_features,
+    ]
+    assert [call[2] for call in apply_calls] == [
+        {
+            "requires": ("members_merge", "transactions_seq"),
+            "produces": "user_last_txn",
+            "key": "user_id",
+            "reference_table": "members_merge",
+        },
+        {
+            "requires": ("members_merge", "transactions_seq"),
+            "produces": "user_membership_history",
+            "key": "user_id",
+            "reference_table": "members_merge",
+        },
+        {
+            "requires": ("user_logs_merge", "user_last_txn"),
+            "produces": "user_logs_filtered",
+        },
+        {
+            "requires": ("user_last_txn", "user_logs_filtered"),
+            "produces": "user_logs_features",
+            "key": "user_id",
+            "reference_table": "members_merge",
+        },
+        {
+            "requires": (
+                "user_last_txn",
+                "user_membership_history",
+                "transactions_seq",
+            ),
+            "produces": "transactions_features",
+            "key": "user_id",
+            "reference_table": "members_merge",
+        },
+        {
+            "requires": ("members_merge", "transactions_seq"),
+            "produces": "members_features",
+            "key": "user_id",
+            "reference_table": "members_merge",
+        },
+        {
+            "requires": (
+                "members_merge",
+                "user_logs_features",
+                "transactions_features",
+                "members_features",
+            ),
+            "produces": "ml_features",
+            "key": "user_id",
+            "reference_table": "members_merge",
+        },
+        {"requires": "ml_features"},
+    ]
+    assert all(call[0] == "apply" for call in apply_calls)
+
+
 @pytest.mark.parametrize(
     ("script", "expected_message"),
     (
@@ -252,8 +396,9 @@ def test_legacy_script_direct_execution_is_blocked(
     tmp_path: Path, script: str, expected_message: str
 ) -> None:
     project_root = Path(__file__).resolve().parents[1]
+    legacy_root = project_root / ".deprecated" / "src-legacy-2026-08-06"
     result = subprocess.run(
-        [sys.executable, "-S", str(project_root / "src" / script)],
+        [sys.executable, "-S", str(legacy_root / script)],
         cwd=tmp_path,
         check=False,
         capture_output=True,
@@ -262,4 +407,8 @@ def test_legacy_script_direct_execution_is_blocked(
 
     assert result.returncode != 0
     assert expected_message in result.stderr
+    if script == "main.py":
+        assert (project_root / "src" / script).is_file()
+    else:
+        assert not (project_root / "src" / script).exists()
     assert not (tmp_path / "data").exists()
