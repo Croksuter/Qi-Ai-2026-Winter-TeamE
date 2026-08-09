@@ -66,7 +66,7 @@ try:
     }
 finally:
     _connection.close()
-(work_dir / "main-target-report.json").write_text(
+(WORK_DIR / "main-target-report.json").write_text(
     _json.dumps(_report),
     encoding="utf-8",
 )
