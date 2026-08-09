@@ -208,10 +208,10 @@ def test_invalid_settings_are_rejected(tmp_path) -> None:
         engineer.set(progress_interval=0)
 
 
-def test_default_progress_interval_is_one_second(tmp_path) -> None:
+def test_default_progress_interval_animates_the_spinner(tmp_path) -> None:
     engineer = FeatureEngineer(tmp_path / "missing.duckdb")
 
-    assert engineer.settings["progress_interval"] == 1.0
+    assert engineer.settings["progress_interval"] == 0.1
 
 
 # ============================================================================
@@ -342,10 +342,9 @@ def test_chain_logs_increment_top_level_step_numbers(tmp_path, capsys) -> None:
     output = _plain(capsys.readouterr().out)
     assert "═" in output, "each step opens with a full-width banner"
     assert "STEP 01 · sql" in output
-    assert "STEP 01 · sql · END │ DONE │ elapsed" in output
     assert "STEP 02 · table_summary" in output
+    assert output.count("✔ elapsed in ") == 2, "each step settles its own timing line"
     assert "STEP 02 · table_summary · SUMMARY · CHAIN BASELINE" in output
-    assert "STEP 02 · table_summary · END │ DONE │ elapsed" in output
     assert [record["step_number"] for record in engineer.operation_history] == [1, 2]
 
 
@@ -357,7 +356,8 @@ def test_step_description_reaches_the_report_and_the_history(tmp_path, capsys) -
     engineer.sql("UPDATE features SET score = 2", desc="scale the pilot cohort")
 
     output = _plain(capsys.readouterr().out)
-    banner, header, description, scope = output.splitlines()[:4]
+    blank, banner, header, description, scope = output.splitlines()[:5]
+    assert blank == "", "a blank line separates the previous step"
     assert set(banner) == {"═"}
     assert header == "STEP 01 · sql"
     assert description == '  "scale the pilot cohort"'
@@ -437,14 +437,14 @@ def test_failed_step_records_description_and_unchanged_result(tmp_path, capsys) 
         engineer.sql("UPDATE missing_table SET score = 2", desc="typo on purpose")
 
     output = _plain(capsys.readouterr().out)
-    assert output.startswith("═")
+    assert output.lstrip("\n").startswith("═")
     assert "STEP 01 · sql" in output
+    assert "✖ elapsed in " in output, "a failed step settles with the failure mark"
     assert '"typo on purpose"' in output
     assert "STEP 01 · sql · BEFORE ↔ AFTER · TABLES" in output
     assert "retained" in output
     assert "STEP 01 · sql · ERROR" in output
     assert "FeatureEngineeringError" in output
-    assert "STEP 01 · sql · END │ ERROR │ elapsed" in output
     record = engineer.operation_history[-1]
     assert record["step_number"] == 1
     assert record["status"] == "failed"
@@ -466,14 +466,16 @@ def test_elapsed_progress_refreshes_one_terminal_line(tmp_path) -> None:
         width=100,
     )
 
-    engineer._reporter.start_progress("STEP 07", "demo", "running")
-    time.sleep(0.15)
-    engineer._reporter.finish_progress("DONE")
+    engineer._reporter.start_progress()
+    time.sleep(0.25)
+    engineer._reporter.finish_progress(ok=True)
 
     progress_output = output.getvalue()
     assert "\r" in progress_output
-    assert "STEP 07 · demo · END │ DONE │ elapsed" in progress_output
-    assert "PROGRESS" not in progress_output
+    assert progress_output.rstrip().endswith("✔ elapsed in 00:00")
+    frames = {frame for frame in observability.SPINNER if frame in progress_output}
+    assert len(frames) > 1, "the spinner animates while the step runs"
+    assert "STEP" not in progress_output, "the timing line carries no step annotation"
 
 
 def test_step_logging_can_be_disabled(tmp_path, capsys) -> None:

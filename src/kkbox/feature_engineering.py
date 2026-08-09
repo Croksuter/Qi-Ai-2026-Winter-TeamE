@@ -126,7 +126,7 @@ class FeatureEngineer:
         self._temp_directory: str | None = None
         self._log_steps = True
         self._profile_columns = True
-        self._progress_interval = 1.0
+        self._progress_interval = 0.1
         self._color: bool | None = None
         self._strict_rows = True
 
@@ -1234,24 +1234,18 @@ class FeatureEngineer:
             self._scope_fields(operation, scope),
             desc=desc,
         )
-        self._reporter.start_progress(
-            self._step_prefix(step_number),
-            operation,
-            "profiling input",
-        )
+        self._reporter.start_progress()
         try:
             before = (
                 self._summary_baseline_snapshot(scope)
                 if is_summary and had_baseline
                 else self._capture_operation_snapshot(scope)
             )
-            self._reporter.update_progress("transform running")
             self._observation_depth += 1
             try:
                 try:
                     result = invoke()
                 except Exception as error:
-                    self._reporter.update_progress("profiling failed result")
                     after = self._capture_operation_snapshot(scope)
                     comparison = compare_snapshots(before, after)
                     self._operation_history.append(
@@ -1277,12 +1271,11 @@ class FeatureEngineer:
                         comparison,
                     )
                     self._reporter.emit_error(self._step_title(operation, "ERROR"), error)
-                    self._reporter.finish_progress("ERROR")
+                    self._reporter.finish_progress(ok=False)
                     raise
             finally:
                 self._observation_depth -= 1
 
-            self._reporter.update_progress("profiling final result")
             if is_summary:
                 before = self._summary_baseline_snapshot(scope)
                 after = self._summary_current_snapshot()
@@ -1331,7 +1324,7 @@ class FeatureEngineer:
                     after,
                     comparison,
                 )
-            self._reporter.finish_progress("DONE")
+            self._reporter.finish_progress(ok=True)
             return result
         finally:
             self._reporter.stop_progress()

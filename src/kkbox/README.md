@@ -69,6 +69,18 @@ STEP 02 · concat_tables
 데이터베이스 경로는 **`set`에서만** 나온다. 이후 단계는 `set`이 남긴 DB를 그대로 쓰므로
 매번 반복하지 않는다.
 
+**진행 표시는 스코프 필드와 같은 들여쓰기의 한 줄이다.** 실행 중에는 스피너가 돌고, 끝나면
+그 자리에 결과 기호가 남는다.
+
+```text
+  ⠹ elapsed in 00:12     실행 중
+  ✔ elapsed in 00:14     성공
+  ✖ elapsed in 00:03     실패
+```
+
+터미널이 아닐 때는 애니메이션을 돌리지 않고 끝난 줄 하나만 적는다 — 파일로 리다이렉트한
+로그에 캐리지 리턴이 쌓이지 않는다. 회전 속도는 `set(progress_interval=)`로 조절한다.
+
 **모든 변형 메서드는 `desc`를 받는다.** 이 단계가 왜 존재하는지 적는 자유 텍스트로,
 두 곳에 기록된다.
 
@@ -129,7 +141,7 @@ STEP 02 · concat_tables
 |------|------|
 | `log_steps` | 관측 전체(콘솔 + `operation_history` + 프로파일링)를 끈다 |
 | `profile_columns` | 컬럼 프로파일(NULL 수, 근사 고유값, min/max, fingerprint)만 끈다 |
-| `progress_interval` | 경과 시간 줄 갱신 주기(초) |
+| `progress_interval` | 스피너 회전 주기(초). 기본 0.1 |
 | `color` | 리포트 색상. `None`이면 자동(`FORCE_COLOR`/`NO_COLOR` 존중), `False`면 escape 시퀀스를 전혀 내지 않음 |
 | `strict_rows` | 행 수 보존 가드 |
 

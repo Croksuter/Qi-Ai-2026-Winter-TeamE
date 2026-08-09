@@ -124,7 +124,7 @@ finally:
     assert "March labels supersede February labels for the same member" in result.stdout
     assert "STEP 06 · summary · BASELINE (S01) ↔ CURRENT" in result.stdout
     assert "STEP 07 · table_summary · BASELINE (S01) ↔ CURRENT" in result.stdout
-    assert "STEP 07 · table_summary · END │ DONE │ elapsed" in result.stdout
+    assert "✔ elapsed in " in result.stdout
     assert hashlib.sha256(raw_db.read_bytes()).hexdigest() == raw_hash
     report = json.loads(
         (tmp_path / "data" / "work" / "main-target-report.json").read_text(encoding="utf-8")

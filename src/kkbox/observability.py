@@ -212,6 +212,10 @@ NEUTRAL = "white"  # everything that stayed as it was
 ABSENT = "—"
 BANNER = "═"  # the full-width rule that opens each step
 BANNER_STYLE = "dim"
+SCOPE_INDENT = "  "  # scope fields and the timing line share one margin
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+DONE = "✔"
+FAILED = "✖"
 
 _STATE_STYLES = {
     "retained": NEUTRAL,
@@ -349,7 +353,7 @@ class ChainReporter:
     every public method traps rendering errors and disables further output.
     """
 
-    def __init__(self, *, progress_interval: float = 1.0, color: bool | None = None) -> None:
+    def __init__(self, *, progress_interval: float = 0.1, color: bool | None = None) -> None:
         self._progress_interval = float(progress_interval)
         # None follows Rich's own detection, which honours FORCE_COLOR and
         # NO_COLOR. False suppresses every escape sequence, not just colour,
@@ -360,9 +364,7 @@ class ChainReporter:
         self._progress_stop: threading.Event | None = None
         self._progress_thread: threading.Thread | None = None
         self._progress_started: float | None = None
-        self._progress_label: str | None = None
-        self._progress_operation: str | None = None
-        self._progress_status: str | None = None
+        self._spinner_frame = 0
         self._progress_line_width = 0
 
     @property
@@ -397,6 +399,7 @@ class ChainReporter:
         """
 
         lines: list[Text] = [
+            Text(""),
             Text(BANNER * self._console.width, style=BANNER_STYLE),
             Text(title, style="bold cyan"),
         ]
@@ -405,7 +408,7 @@ class ChainReporter:
 
         width = max((len(key) for key, _ in fields), default=0)
         for key, value in fields:
-            label = "  " + f"{key}:".ljust(width + 2)
+            label = SCOPE_INDENT + f"{key}:".ljust(width + 2)
             style = CREATED if key in self.PRODUCED_FIELDS else NEUTRAL
             # Wrap by hand so a long path continues under its own value
             # column instead of restarting at the left margin.
@@ -610,23 +613,29 @@ class ChainReporter:
     # Progress line
     # ------------------------------------------------------------------
 
-    def start_progress(self, step_label: str, operation: str, status: str) -> None:
+    def start_progress(self) -> None:
+        """Begin timing the running step, animating only on a terminal."""
+
         if not self._enabled:
             return
+        self._progress_started = perf_counter()
+        self._spinner_frame = 0
+        if not self._console.is_terminal:
+            # A redirected log gets one settled line per step instead of a
+            # thousand carriage returns.
+            return
+
         stop = threading.Event()
         self._progress_stop = stop
-        self._progress_started = perf_counter()
-        self._progress_label = step_label
-        self._progress_operation = operation
-        self._progress_status = status
 
         def refresh_progress() -> None:
             while not stop.wait(self._progress_interval):
+                self._spinner_frame += 1
                 self._write_progress_line()
 
         progress_thread = threading.Thread(
             target=refresh_progress,
-            name=f"kkbox-{step_label}-{operation}-progress",
+            name="kkbox-step-progress",
             daemon=True,
         )
         self._progress_thread = progress_thread
@@ -636,45 +645,45 @@ class ChainReporter:
         except Exception:  # noqa: BLE001
             self.disable()
 
-    def update_progress(self, status: str) -> None:
-        if self._progress_thread is None:
-            return
-        self._progress_status = status
-        self._write_progress_line()
+    def finish_progress(self, *, ok: bool) -> None:
+        """Settle the step's timing line, marking how the step ended."""
 
-    def finish_progress(self, status: str) -> None:
-        stop = self._progress_stop
-        progress_thread = self._progress_thread
-        if stop is None or progress_thread is None:
+        if self._progress_started is None:
             return
-        stop.set()
-        if progress_thread.is_alive():
-            progress_thread.join()
-        self._progress_status = status
+        self._halt_progress_thread()
         try:
-            self._write_progress_line(final=True)
+            self._write_progress_line(mark=DONE if ok else FAILED)
         except Exception:  # noqa: BLE001
             self._enabled = False
         finally:
             self._clear_progress_state()
 
     def stop_progress(self) -> None:
-        stop = self._progress_stop
-        progress_thread = self._progress_thread
-        if stop is None or progress_thread is None:
+        """Abandon an unfinished timing line, leaving the console usable."""
+
+        if self._progress_thread is None:
+            self._clear_progress_state()
             return
-        stop.set()
-        if progress_thread.is_alive() and progress_thread is not threading.current_thread():
-            progress_thread.join()
+        self._halt_progress_thread()
         try:
             with self._progress_lock:
                 self._clear_progress_line()
-                self._console.file.write("\n")
-                self._console.file.flush()
         except Exception:  # noqa: BLE001
             self._enabled = False
         finally:
             self._clear_progress_state()
+
+    def _halt_progress_thread(self) -> None:
+        stop = self._progress_stop
+        progress_thread = self._progress_thread
+        if stop is not None:
+            stop.set()
+        if (
+            progress_thread is not None
+            and progress_thread.is_alive()
+            and progress_thread is not threading.current_thread()
+        ):
+            progress_thread.join()
 
     # ------------------------------------------------------------------
     # Internals
@@ -702,27 +711,25 @@ class ChainReporter:
         except Exception:  # noqa: BLE001
             self.disable()
 
-    def _write_progress_line(self, *, final: bool = False) -> None:
+    def _write_progress_line(self, *, mark: str | None = None) -> None:
         if not self._enabled:
             return
         try:
             with self._progress_lock:
-                self._write_progress_line_locked(final=final)
+                self._write_progress_line_locked(mark=mark)
         except Exception:  # noqa: BLE001
             self.disable()
 
-    def _write_progress_line_locked(self, *, final: bool = False) -> None:
+    def _write_progress_line_locked(self, *, mark: str | None = None) -> None:
         if self._progress_started is None:
             return
         elapsed = perf_counter() - self._progress_started
-        title = f"{self._progress_label} · {self._progress_operation}"
-        if final:
-            title = f"{title} · END"
-        line = f"{title} │ {self._progress_status} │ elapsed {format_elapsed(elapsed)}"
+        glyph = mark or SPINNER[self._spinner_frame % len(SPINNER)]
+        line = f"{SCOPE_INDENT}{glyph} elapsed in {format_elapsed(elapsed)}"
         width = cell_len(line)
         padding = " " * max(0, self._progress_line_width - width)
         self._console.file.write(f"\r{line}{padding}")
-        if final:
+        if mark is not None:
             self._console.file.write("\n")
         self._console.file.flush()
         self._progress_line_width = width
@@ -735,9 +742,7 @@ class ChainReporter:
         self._progress_stop = None
         self._progress_thread = None
         self._progress_started = None
-        self._progress_label = None
-        self._progress_operation = None
-        self._progress_status = None
+        self._spinner_frame = 0
         self._progress_line_width = 0
 
 
