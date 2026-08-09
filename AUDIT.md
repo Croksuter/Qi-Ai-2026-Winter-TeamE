@@ -1186,3 +1186,17 @@ blockers record the commit and verification that resolved them.
   `BASELINE (Sxx) ↔ CURRENT`, where `Sxx` identifies the baseline STEP.
 - Verification: the dedicated migration reviewer identified the drift; the corrected documentation
   was rechecked against the renderer and focused entrypoint output.
+
+## KKBOX-AUD-077 — Local VS Code database settings contained a personal absolute path
+
+- Severity: Low
+- Status: resolved
+- Evidence: `.vscode/settings.json:14` pointed the DuckDB extension at
+  `/Users/choehoyeong/Documents/development/KKBox/data/raw/kkbox.duckdb`.
+- Risk: committing the setting would make a fresh clone reference a nonexistent machine-specific
+  location even though the database connection itself was read-only and exposed no credentials.
+- Reproduction: open the repository from any different checkout path and select the configured
+  `kkbox` DuckDB connection.
+- Resolution: the personal setting remains local and `/.vscode/` is now excluded in `.gitignore`.
+- Verification: the dedicated migration reviewer approved `src/main_target.py` but rejected the
+  non-portable editor setting; Git status no longer offers `.vscode/settings.json` for tracking.
