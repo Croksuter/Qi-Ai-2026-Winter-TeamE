@@ -41,7 +41,12 @@ from uuid import uuid4
 import duckdb
 
 from kkbox._legacy.feature_steps import FeatureValidationError
-from kkbox.observability import ChainReporter, compare_snapshots, is_string_type
+from kkbox.observability import (
+    ChainReporter,
+    compare_snapshots,
+    format_scope_value,
+    is_string_type,
+)
 
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _MEMORY_LIMIT = re.compile(r"^\d+(\.\d+)?\s*(B|KB|MB|GB|TB|KiB|MiB|GiB|TiB)$", re.IGNORECASE)
@@ -1226,8 +1231,7 @@ class FeatureEngineer:
         started = perf_counter()
         self._reporter.emit_scope(
             f"{self._step_prefix(step_number)} · {operation}",
-            str(self.db_path),
-            scope,
+            self._scope_fields(operation, scope),
             desc=desc,
         )
         self._reporter.start_progress(
@@ -1365,6 +1369,33 @@ class FeatureEngineer:
         if error is not None:
             record["error"] = f"{type(error).__name__}: {error}"
         return record
+
+    def _scope_fields(
+        self,
+        operation: str,
+        scope: Mapping[str, Any],
+    ) -> list[tuple[str, str]]:
+        """Name the scope of one step as ordered ``key, value`` pairs.
+
+        Only :meth:`set` names databases, because that is the step that
+        chooses them; every later step works on whatever ``set`` left behind.
+        """
+
+        destination = scope.get("destination")
+        if operation == "set":
+            fields = [("src" if destination else "db", str(self.db_path))]
+            if destination:
+                fields.append(("tmp", str(destination)))
+            return fields
+
+        fields = [("tables", format_scope_value(scope.get("tables", "all")))]
+        columns = format_scope_value(scope.get("columns", ()))
+        if columns != "—":
+            fields.append(("cols", columns))
+        if destination:
+            label = "out" if {"/", "\\", "."} & set(str(destination)) else "dest"
+            fields.append((label, str(destination)))
+        return fields
 
     def _operation_scope(
         self,

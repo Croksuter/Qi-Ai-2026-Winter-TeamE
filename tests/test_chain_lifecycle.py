@@ -357,13 +357,65 @@ def test_step_description_reaches_the_report_and_the_history(tmp_path, capsys) -
     engineer.sql("UPDATE features SET score = 2", desc="scale the pilot cohort")
 
     output = _plain(capsys.readouterr().out)
-    banner, header, description = output.splitlines()[:3]
+    banner, header, description, scope = output.splitlines()[:4]
     assert set(banner) == {"═"}
     assert header == "STEP 01 · sql"
     assert description == '  "scale the pilot cohort"'
-    assert "db=" in output
+    assert scope == "  tables: all"
     record = engineer.operation_history[-1]
     assert record["description"] == "scale the pilot cohort"
+
+
+def test_only_set_names_the_databases_it_chooses(tmp_path, capsys) -> None:
+    source = tmp_path / "source.duckdb"
+    working = tmp_path / "work.duckdb"
+    _execute(source, "CREATE TABLE features AS SELECT 1::BIGINT AS score")
+
+    engineer = FeatureEngineer(source).set(temp_db_path=working)
+
+    scope = _plain(capsys.readouterr().out).splitlines()
+    assert any(line.startswith(f"  src: {source}"[:60]) for line in scope)
+    assert any(line.startswith(f"  tmp: {working}"[:60]) for line in scope)
+
+    engineer.sql("UPDATE features SET score = 2")
+
+    # Later steps inherit that database, so they do not repeat it.
+    later = _plain(capsys.readouterr().out).splitlines()
+    assert not [line for line in later if line.startswith(("  src:", "  tmp:", "  db:"))]
+    assert "  tables: all" in later
+    engineer.close()
+
+
+def test_set_in_place_names_one_database(tmp_path, capsys) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(db_path, "CREATE TABLE features AS SELECT 1::BIGINT AS score")
+
+    FeatureEngineer(db_path).set()
+
+    lines = _plain(capsys.readouterr().out).splitlines()
+    assert any(line.startswith(f"  db: {db_path}"[:60]) for line in lines)
+
+
+def test_scope_fields_are_one_key_value_per_line(tmp_path, capsys) -> None:
+    db_path = tmp_path / "work.duckdb"
+    _execute(
+        db_path,
+        "CREATE TABLE v1 AS SELECT * FROM (VALUES (1)) rows(id); "
+        "CREATE TABLE v2 AS SELECT * FROM (VALUES (2)) rows(id)",
+    )
+    engineer = FeatureEngineer(db_path).set()
+    capsys.readouterr()
+
+    engineer.concat_tables(("v1", "v2"), "merged", key="id")
+
+    scope = [
+        line
+        for line in _plain(capsys.readouterr().out).splitlines()
+        if line.startswith("  ") and ":" in line
+    ]
+    assert scope[:3] == ["  tables: v1, v2, merged", "  cols:   id", "  dest:   merged"]
+    assert not any("·" in line for line in scope), "fields no longer share one line"
+    engineer.close()
 
 
 def test_step_without_description_records_none(tmp_path) -> None:

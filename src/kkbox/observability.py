@@ -15,8 +15,9 @@ Formatting rules:
 
 from __future__ import annotations
 
+import textwrap
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from time import perf_counter
 from typing import Any
 
@@ -378,18 +379,21 @@ class ChainReporter:
     # Emission
     # ------------------------------------------------------------------
 
+    #: Scope labels naming something the step brings into existence.
+    PRODUCED_FIELDS = frozenset({"tmp", "out", "dest"})
+
     def emit_scope(
         self,
         title: str,
-        database: str,
-        scope: Mapping[str, Any],
+        fields: Sequence[tuple[str, str]],
         *,
         desc: str | None = None,
     ) -> None:
         """Open a step with a full-width banner, its intent, and its scope.
 
         The banner is the boundary between steps, so no extra separator is
-        needed around the result tables that follow.
+        needed around the result tables that follow. ``fields`` are rendered
+        one ``key: value`` per line, with the keys aligned.
         """
 
         lines: list[Text] = [
@@ -399,30 +403,24 @@ class ChainReporter:
         if desc:
             lines.append(Text.assemble("  ", (f'"{desc}"', "italic")))
 
-        tables = Text(format_scope_value(scope.get("tables", "all")), style=NEUTRAL)
-        db = Text(f"db={database}", style=NEUTRAL)
-        destination = scope.get("destination")
-        if destination:
-            arrow = Text.assemble(("  ──▶  ", CHANGED), (str(destination), CREATED))
-            # A destination holding a separator or a dot is a file, so it
-            # continues the database rather than the relation list.
-            if {"/", "\\", "."} & set(str(destination)):
-                db.append_text(arrow)
-            else:
-                tables.append_text(arrow)
-
-        details = [tables]
-        columns = format_scope_value(scope.get("columns", ()))
-        if columns != ABSENT:
-            details.append(Text(f"cols={columns}", style=NEUTRAL))
-        details.append(db)
-
-        scope_line = Text("  ")
-        for index, part in enumerate(details):
-            if index:
-                scope_line.append("  ·  ", style=NEUTRAL)
-            scope_line.append_text(part)
-        lines.append(scope_line)
+        width = max((len(key) for key, _ in fields), default=0)
+        for key, value in fields:
+            label = "  " + f"{key}:".ljust(width + 2)
+            style = CREATED if key in self.PRODUCED_FIELDS else NEUTRAL
+            # Wrap by hand so a long path continues under its own value
+            # column instead of restarting at the left margin.
+            room = max(20, self._console.width - len(label))
+            chunks = textwrap.wrap(
+                value,
+                room,
+                break_long_words=True,
+                break_on_hyphens=False,
+            ) or [""]
+            lines.append(Text.assemble((label, NEUTRAL), (chunks[0], style)))
+            lines.extend(
+                Text.assemble((" " * len(label), NEUTRAL), (chunk, style))
+                for chunk in chunks[1:]
+            )
         self._emit(Group(*lines))
 
     def emit_summary(

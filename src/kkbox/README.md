@@ -42,14 +42,32 @@ from kkbox import FeatureEngineer
 
 ```text
 ════════════════════════════════════════════════════════════════════════
+STEP 01 · set
+  "work on a disposable copy of the canonical raw database"
+  src: data/raw/kkbox.duckdb
+  tmp: data/work/kkbox.tmp.duckdb
+════════════════════════════════════════════════════════════════════════
 STEP 02 · concat_tables
   "March labels supersede February labels for the same member"
-  train, train_v2  ──▶  train  ·  cols=msno  ·  db=data/work/kkbox.tmp.duckdb
+  tables: train, train_v2
+  cols:   msno
+  dest:   merged
 ```
 
 배너 다음 줄이 `STEP nn · 메서드`, 그 아래가 `desc`(따옴표로 감싸 사람이 쓴 문장임을 구분),
-마지막이 이 단계가 건드리는 범위다. `set`이나 `export`처럼 대상이 파일이면 화살표가
-테이블이 아니라 `db=` 쪽에 붙는다.
+나머지가 이 단계의 범위다. 필드는 한 줄에 하나씩 `key: value`로 나오고 키가 정렬된다.
+값이 길면 자기 값 열 아래로 이어진다.
+
+| 키 | 뜻 |
+|----|-----|
+| `src` / `tmp` | `set`이 고른 원본과 작업 사본. `temp_db_path` 없이 부르면 `db` 하나 |
+| `tables` | 이 단계가 읽거나 쓰는 relation |
+| `cols` | 대상 컬럼 (없으면 생략) |
+| `dest` | 만들어지는 relation |
+| `out` | 내보내는 파일 (`export`) |
+
+데이터베이스 경로는 **`set`에서만** 나온다. 이후 단계는 `set`이 남긴 DB를 그대로 쓰므로
+매번 반복하지 않는다.
 
 **모든 변형 메서드는 `desc`를 받는다.** 이 단계가 왜 존재하는지 적는 자유 텍스트로,
 두 곳에 기록된다.
