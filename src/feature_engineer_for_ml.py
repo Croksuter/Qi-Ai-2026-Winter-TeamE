@@ -29,7 +29,9 @@ March. Everything else — the merge, the quality filters, the sequence
 arithmetic, the 34 feature formulas — is the legacy code untouched, so the two
 pipelines stay comparable one variable at a time.
 
-Outputs, in chain order:
+The chain works throughout on ``kkbox-for-ml.build.duckdb``, a disposable copy of
+the canonical raw database that deletes itself when the chain closes, and copies
+a database out at each point worth keeping. Outputs, in chain order:
 
     data/work/kkbox-for-ml.duckdb            corrected, legacy's 34-column schema
     data/processed/ml_features_v2.parquet
@@ -59,10 +61,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = PROJECT_ROOT / "data"
 RAW_DB = DATA_DIR / "raw" / "kkbox.duckdb"
 WORK_DIR = DATA_DIR / "work"
-# The chain works in the extended database and snapshots the corrected-only
-# state out of it partway through, so no throwaway build database is left over.
-WORK_DB = WORK_DIR / "kkbox-for-ml.extended.duckdb"
+# The chain works on a disposable copy of the canonical raw database and copies
+# a database out at each of the two points worth keeping. The build copy deletes
+# itself when the chain closes, so neither output is ever the live working file
+# and neither is named for a state it has not reached yet.
+BUILD_DB = WORK_DIR / "kkbox-for-ml.build.duckdb"
 BASE_DB_OUTPUT = WORK_DIR / "kkbox-for-ml.duckdb"
+EXTENDED_DB_OUTPUT = WORK_DIR / "kkbox-for-ml.extended.duckdb"
 SPILL_DIR = WORK_DIR / "spill"
 FEATURE_OUTPUT = DATA_DIR / "processed" / "ml_features_v2.parquet"
 EXTENDED_FEATURE_OUTPUT = DATA_DIR / "processed" / "ml_features_v2_extended.parquet"
@@ -140,19 +145,17 @@ def exclude_users_sql(subquery: str, tables=SEQ_TABLES, *, temp_table: str) -> s
 # ============================================================================
 # Ingest + merge tables
 # ============================================================================
-# The legacy pipeline copied the whole raw database and then unioned the
-# per-table ``raw_*_v1``/``raw_*_v2`` copies. Reading the union straight out of
-# the attached raw database produces the same rows without materialising 410M
-# listening-log rows twice. train v1/v2 stay as real tables because the
-# churn-transition filter joins them by their original string msno.
-INGEST_AND_MERGE = f"""
-ATTACH '{RAW_DB}' AS raw_src (READ_ONLY);
-
-CREATE OR REPLACE TABLE raw_train_v1 AS SELECT * FROM raw_src.train;
-CREATE OR REPLACE TABLE raw_train_v2 AS SELECT * FROM raw_src.train_v2;
+# The working database is already a copy of the canonical raw one, so the raw
+# tables are local: rename the train pair to the logical names the legacy code
+# used, build the merge tables from the rest, and drop what has been consumed.
+# train v1/v2 survive as real tables because the churn-transition filter joins
+# them by their original string msno.
+INGEST_AND_MERGE = """
+ALTER TABLE train RENAME TO raw_train_v1;
+ALTER TABLE train_v2 RENAME TO raw_train_v2;
 
 -- members: members_v3 adopted as-is
-CREATE OR REPLACE TABLE members_merge AS SELECT * FROM raw_src.members_v3;
+CREATE OR REPLACE TABLE members_merge AS SELECT * FROM members_v3;
 
 -- train: v2 supersedes v1 for the same member
 CREATE OR REPLACE TABLE train_merge AS
@@ -172,16 +175,23 @@ WHERE rn = 1;
 
 -- transactions, user_logs: plain concatenation of both snapshots
 CREATE OR REPLACE TABLE transactions_merge AS
-SELECT * FROM raw_src.transactions
+SELECT * FROM transactions
 UNION ALL
-SELECT * FROM raw_src.transactions_v2;
+SELECT * FROM transactions_v2;
 
 CREATE OR REPLACE TABLE user_logs_merge AS
-SELECT * FROM raw_src.user_logs
+SELECT * FROM user_logs
 UNION ALL
-SELECT * FROM raw_src.user_logs_v2;
+SELECT * FROM user_logs_v2;
 
-DETACH raw_src;
+-- the raw copies have been consumed; the submission templates never were
+DROP TABLE members_v3;
+DROP TABLE transactions;
+DROP TABLE transactions_v2;
+DROP TABLE user_logs;
+DROP TABLE user_logs_v2;
+DROP TABLE IF EXISTS sample_submission_zero;
+DROP TABLE IF EXISTS sample_submission_v2;
 """
 
 # ============================================================================
@@ -1508,20 +1518,21 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
 # twice, unchanged, moves those columns by ~2e-14, exactly as far as this chain
 # moves them. Compare feature parity with a tolerance, never bit-for-bit.
 (
-    FeatureEngineer(db_path=WORK_DB)
+    FeatureEngineer(db_path=RAW_DB)
     .set(
-        create=True,
+        temp_db_path=BUILD_DB,
+        overwrite=True,
         baseline=False,
         threads=THREADS,
         memory_limit=MEMORY_LIMIT,
         temp_directory=SPILL_DIR,
         preserve_order=False,
-        desc="build the ML baseline database beside the canonical raw one",
+        desc="work on a disposable copy of the canonical raw database",
     )
     # ---- ingest + merge ---------------------------------------------------
     .sql(
         INGEST_AND_MERGE,
-        desc="read the canonical raw database and union both snapshots of each table",
+        desc="union both snapshots of each table and drop the raw copies",
     )
     .set(desc="baseline the chain on the merged tables, before any filter runs")
     .sql(
@@ -1684,7 +1695,7 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
     .export(
         db_path=BASE_DB_OUTPUT,
         overwrite=True,
-        desc="snapshot the corrected database before anything is added to it",
+        desc="copy the corrected database out before anything is added to it",
     )
     # ---- extended output ---------------------------------------------------
     .sql(
@@ -1712,5 +1723,10 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
         table="ml_features",
         overwrite=True,
         desc="write the extended feature table for training",
+    )
+    .export(
+        db_path=EXTENDED_DB_OUTPUT,
+        overwrite=True,
+        desc="copy the extended database out; the build copy goes away with the chain",
     )
 )

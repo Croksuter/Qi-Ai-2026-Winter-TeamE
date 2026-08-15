@@ -120,9 +120,14 @@ def test_source_anchors_on_history_not_on_a_march_expiry_search() -> None:
     assert "ADD_MARCH_ANCHOR" not in source
     assert "CUTOFF_CONTRACT" in source
 
-    # Two databases, corrected then extended.
+    # The chain works on a disposable copy and copies each output out of it, so
+    # neither named output is ever the live working database.
+    assert 'BUILD_DB = WORK_DIR / "kkbox-for-ml.build.duckdb"' in source
+    assert "temp_db_path=BUILD_DB" in source
     assert 'BASE_DB_OUTPUT = WORK_DIR / "kkbox-for-ml.duckdb"' in source
-    assert 'WORK_DB = WORK_DIR / "kkbox-for-ml.extended.duckdb"' in source
+    assert 'EXTENDED_DB_OUTPUT = WORK_DIR / "kkbox-for-ml.extended.duckdb"' in source
+    assert source.count("db_path=BASE_DB_OUTPUT") == 1
+    assert source.count("db_path=EXTENDED_DB_OUTPUT") == 1
 
 
 def test_chain_emits_a_corrected_database_and_an_extended_one(tmp_path: Path) -> None:
@@ -131,8 +136,20 @@ def test_chain_emits_a_corrected_database_and_an_extended_one(tmp_path: Path) ->
 
     base_db = tmp_path / "data" / "work" / "kkbox-for-ml.duckdb"
     extended_db = tmp_path / "data" / "work" / "kkbox-for-ml.extended.duckdb"
+    build_db = tmp_path / "data" / "work" / "kkbox-for-ml.build.duckdb"
     assert base_db.is_file()
     assert extended_db.is_file()
+    assert not build_db.exists(), "the working copy must not outlive the chain"
+    assert not Path(f"{build_db}.wal").exists()
+
+    # The canonical raw database is only ever read.
+    raw_db = tmp_path / "data" / "raw" / "kkbox.duckdb"
+    connection = duckdb.connect(str(raw_db), read_only=True)
+    try:
+        raw_tables = {row[0] for row in connection.execute("SHOW TABLES").fetchall()}
+    finally:
+        connection.close()
+    assert raw_tables == set(_RAW_FIXTURE)
 
     base = _columns(base_db, "ml_features")
     extended = _columns(extended_db, "ml_features")
