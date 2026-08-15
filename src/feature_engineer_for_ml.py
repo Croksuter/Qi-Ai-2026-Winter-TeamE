@@ -1,31 +1,49 @@
-"""KKBox ML feature engineering: canonical raw DuckDB to the final feature table.
+"""KKBox ML feature engineering for the second study: corrected, then extended.
 
-One chain, one file. This is the machine-learning baseline pipeline the earlier
-research ran, restored end to end so a deep-learning follow-up has something
-fixed to compare against. Every transform below is the deprecated implementation
-carried over verbatim:
+One chain, one file, two databases. The first study ran logistic regression on
+the pipeline preserved verbatim in ``feature_engineer_for_ml.legacy.py``. The
+second study keeps the problem in machine learning but widens the model family
+(random forests and friends), which forces two changes the legacy code could
+survive but a tree ensemble cannot.
 
-    .deprecated/src-legacy-2026-08-06/main.py                  (ingest .. sequences)
-    .deprecated/src-legacy-2026-08-06/feature-engineer-for-ml.py  (features)
+**The anchor was leaking the label.** The legacy pipeline searched the whole
+history for a transaction whose ``membership_expire_date`` falls in March 2017
+and anchored the member there. But March transactions are exactly what
+``WSDMChurnLabeller.scala`` uses to *decide* the label: it splits on
+``transaction_date`` at the end of February, derives the membership expiry from
+the history side only, and reads churn off the future side. Anchoring on a March
+transaction therefore reads part of the answer:
 
-with the orchestration that used to wrap them — ``kkbox.pipeline.run_pipeline``
-and its per-function ``duckdb.connect`` / ``PRAGMA threads`` / ``logger.info``
-shells — collapsed into chain steps. The arithmetic and the filter predicates
-are untouched; the parameters are the ones ``kkbox/pipeline.py`` passed, not the
-legacy defaults, because those are what produced the published results.
+    anchor is a March transaction   25,088 members   churn 41.22%
+    anchor is February or earlier   652,815 members   churn  2.84%
 
-Stages, matching the legacy stage names:
+Measured against a faithful reimplementation of the labeller, the legacy anchor
+disagreed with the label's reference expiry for 12.4% of members, and 10.6% of
+the cohort were not March-cohort members at all. Logistic regression absorbs
+that only partially; a forest splits on it directly and reports a score that
+will not survive contact with anything real.
 
-    ingest    canonical raw DuckDB, read-only, into this working database
-    merge     v1/v2 union, integer user_id domain, common-user and churn-
-              transition filters, gender/date normalisation
-    filters   duplicate transactions, unusable listening logs, out-of-range
-              expiry dates
-    sequences subscription sequences, plan-day arithmetic, cancel anomalies,
-              the March 2017 anchor transaction, the churn label
-    features  three feature families joined onto the member grain
-    export    Parquet for training
+This file replaces the anchor with the labeller's own definition (see
+``ANCHOR_FROM_HISTORY``) and drops members whose resulting expiry is outside
+March. Everything else — the merge, the quality filters, the sequence
+arithmetic, the 34 feature formulas — is the legacy code untouched, so the two
+pipelines stay comparable one variable at a time.
 
+Outputs, in chain order:
+
+    data/work/kkbox-for-ml.duckdb            corrected, legacy's 34-column schema
+    data/processed/ml_features_v2.parquet
+
+    data/work/kkbox-for-ml.extended.duckdb   the above plus 12 restored columns
+    data/processed/ml_features_v2_extended.parquet
+
+The extension is the second forced change. The first study reduced the raw data
+to 34 heuristically chosen features because logistic regression needed linear,
+scaled, complete inputs. A forest does not: it handles categories, missing-value
+flags and monotone-but-nonlinear effects directly, so columns the first study
+had to drop come back. See ``EXTENDED_FEATURES``.
+
+Stages: ingest, merge, filters, sequences, anchor, features, export.
 Normalisation, unchanged: secs -> hours (/3600), days -> months (/30).
 
 Run it directly; it takes no arguments.
@@ -41,9 +59,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = PROJECT_ROOT / "data"
 RAW_DB = DATA_DIR / "raw" / "kkbox.duckdb"
 WORK_DIR = DATA_DIR / "work"
-WORK_DB = WORK_DIR / "kkbox.ml.duckdb"
+# The chain works in the extended database and snapshots the corrected-only
+# state out of it partway through, so no throwaway build database is left over.
+WORK_DB = WORK_DIR / "kkbox-for-ml.extended.duckdb"
+BASE_DB_OUTPUT = WORK_DIR / "kkbox-for-ml.duckdb"
 SPILL_DIR = WORK_DIR / "spill"
-FEATURE_OUTPUT = DATA_DIR / "processed" / "ml_features.parquet"
+FEATURE_OUTPUT = DATA_DIR / "processed" / "ml_features_v2.parquet"
+EXTENDED_FEATURE_OUTPUT = DATA_DIR / "processed" / "ml_features_v2_extended.parquet"
 
 THREADS = 8
 MEMORY_LIMIT = "6GB"
@@ -61,9 +83,35 @@ TRANSACTION_ORDER_BY = (
 )
 
 # Sequence construction: a gap wider than this many days after the previous
-# expiry starts a new subscription run, and the label is cut at the cutoff.
+# expiry starts a new subscription run, and the transaction-level churn flag is
+# undecidable past the end of the data.
 GAP_DAYS = 30
-CUTOFF_DATE = "2017-03-31"
+DATA_END_DATE = "2017-03-31"
+
+# The label's own split, from WSDMChurnLabeller.scala. Transactions on or before
+# HISTORY_CUTOFF decide *when* the membership expires; everything after decides
+# *whether* the member came back. Nothing after the cutoff may reach a feature.
+HISTORY_CUTOFF = "2017-02-28"
+TARGET_MONTH_START = "2017-03-01"
+TARGET_MONTH_END = "2017-03-31"
+
+# WSDMChurnLabeller sorts a member's transactions ascending and takes the last.
+# Its comparator is: transaction_date ascending; then the plan signature
+# (list price, plan days and payment method concatenated as text) descending;
+# then a subscription before a cancellation; then, among transactions of one
+# kind, renewals by ascending expiry and cancellations by descending expiry.
+# Every key is reversed below so ROW_NUMBER() = 1 picks that last element.
+LABELLER_PLAN_SIG = (
+    "CAST(plan_list_price AS VARCHAR) || CAST(payment_plan_days AS VARCHAR) "
+    "|| CAST(payment_method_id AS VARCHAR)"
+)
+LABELLER_ORDER_REVERSED = """
+        transaction_date DESC,
+        plan_sig ASC,
+        is_cancel DESC,
+        CASE WHEN is_cancel = 0 THEN membership_expire_date END DESC,
+        CASE WHEN is_cancel = 1 THEN membership_expire_date END ASC
+"""
 
 
 def exclude_users_sql(subquery: str, tables=SEQ_TABLES, *, temp_table: str) -> str:
@@ -415,7 +463,7 @@ final AS (
         CAST(
             CASE
                 WHEN sequence_id < max_seq_in_group THEN 0  -- 그룹 중간
-                WHEN membership_expire_date + INTERVAL '{GAP_DAYS} days' > DATE '{CUTOFF_DATE}'
+                WHEN membership_expire_date + INTERVAL '{GAP_DAYS} days' > DATE '{DATA_END_DATE}'
                     THEN -1
                 ELSE 1
             END AS BIGINT
@@ -566,133 +614,135 @@ WHERE is_cancel = 1 AND prev_is_cancel = 1
 )
 
 # ============================================================================
-# March 2017 anchor
+# Anchor — replaces the legacy March-expiry search
 # ============================================================================
-# Pin each member to the transaction that decided their March 2017 standing:
-# the largest March expiry in a sequence, superseded by any cancel that came
-# after it, and across sequences the one that ends last.
-_MARCH_MAPPING = """
-WITH march_2017_expire_txn AS (
-    SELECT
-        user_id,
-        transaction_date,
-        membership_expire_date,
-        sequence_group_id,
-        sequence_id,
-        is_cancel
-    FROM transactions_seq
-    WHERE membership_expire_date >= DATE '2017-03-01'
-      AND membership_expire_date <= DATE '2017-03-31'
-),
-max_expire_per_seq AS (
-    SELECT
-        user_id,
-        sequence_group_id,
-        MAX(membership_expire_date) AS max_march_expire
-    FROM march_2017_expire_txn
-    GROUP BY user_id, sequence_group_id
-),
-max_expire_txn AS (
-    SELECT
-        t.*,
-        ROW_NUMBER() OVER (
-            PARTITION BY t.user_id, t.sequence_group_id
-            ORDER BY t.transaction_date DESC, t.sequence_id DESC
-        ) AS rn
-    FROM march_2017_expire_txn t
-    JOIN max_expire_per_seq m
-        ON t.user_id = m.user_id
-        AND t.sequence_group_id = m.sequence_group_id
-        AND t.membership_expire_date = m.max_march_expire
-),
-max_expire_txn_single AS (
-    SELECT * FROM max_expire_txn WHERE rn = 1
-),
-cancel_after_max AS (
-    SELECT
-        c.*,
-        ROW_NUMBER() OVER (
-            PARTITION BY c.user_id, c.sequence_group_id
-            ORDER BY c.transaction_date DESC, c.sequence_id DESC
-        ) AS rn
-    FROM march_2017_expire_txn c
-    JOIN max_expire_txn_single m
-        ON c.user_id = m.user_id
-        AND c.sequence_group_id = m.sequence_group_id
-    WHERE c.is_cancel = 1
-      AND (c.transaction_date > m.transaction_date
-           OR (c.transaction_date = m.transaction_date AND c.sequence_id > m.sequence_id))
-),
-effective_per_seq AS (
-    SELECT
-        m.user_id,
-        m.sequence_group_id,
-        COALESCE(ca.membership_expire_date, m.membership_expire_date) AS effective_expire_date,
-        COALESCE(ca.sequence_id, m.sequence_id) AS effective_seq_id
-    FROM max_expire_txn_single m
-    LEFT JOIN cancel_after_max ca
-        ON m.user_id = ca.user_id
-        AND m.sequence_group_id = ca.sequence_group_id
-        AND ca.rn = 1
-),
-final_per_user AS (
-    SELECT
-        user_id,
-        sequence_group_id,
-        effective_expire_date,
-        effective_seq_id,
-        ROW_NUMBER() OVER (
-            PARTITION BY user_id
-            ORDER BY effective_expire_date DESC, sequence_group_id DESC
-        ) AS rn
-    FROM effective_per_seq
-),
-last_march_txn AS (
-    SELECT
-        user_id,
-        effective_expire_date AS last_expire_date,
-        sequence_group_id AS last_seq_id,
-        effective_seq_id AS p_tx_id
-    FROM final_per_user
-    WHERE rn = 1
-),
-prev_txn AS (
-    SELECT
-        lmt.user_id,
-        t.sequence_id AS pp_tx_id
-    FROM last_march_txn lmt
-    JOIN transactions_seq t ON lmt.user_id = t.user_id
-        AND lmt.last_seq_id = t.sequence_group_id
-        AND lmt.p_tx_id - 1 = t.sequence_id
-    WHERE lmt.p_tx_id > 0
-),
-final_mapping AS (
-    SELECT
-        lmt.user_id,
-        lmt.last_expire_date,
-        lmt.last_seq_id,
-        lmt.p_tx_id,
-        pt.pp_tx_id
-    FROM last_march_txn lmt
-    LEFT JOIN prev_txn pt ON lmt.user_id = pt.user_id
-)
-"""
-
-ADD_MARCH_ANCHOR = f"""
+# WSDMChurnLabeller.scala decides a member's membership expiry from the history
+# side of the cutoff alone, then reads churn off the future side. Reproducing
+# that here is the whole point of this file: the legacy version searched the
+# full history for a March-expiring transaction, which let a March transaction —
+# label evidence — become the anchor for 3.7% of members, whose churn rate was
+# 41.22% against 2.84% for the rest.
+#
+# The member is pinned to the last history transaction under the labeller's own
+# ordering, and its expiry is taken as-is. No max-per-sequence, no cancel
+# fix-up: a cancel that lands last simply carries its own shortened expiry,
+# exactly as the Scala does.
+ANCHOR_FROM_HISTORY = f"""
 ALTER TABLE members_merge ADD COLUMN last_expire_date DATE;
 ALTER TABLE members_merge ADD COLUMN last_seq_id BIGINT;
 ALTER TABLE members_merge ADD COLUMN p_tx_id BIGINT;
 ALTER TABLE members_merge ADD COLUMN pp_tx_id BIGINT;
 
-{_MARCH_MAPPING}
+CREATE OR REPLACE TABLE _anchor_temp AS
+WITH history AS (
+    SELECT
+        user_id,
+        transaction_date,
+        membership_expire_date,
+        is_cancel,
+        sequence_group_id,
+        sequence_id,
+        {LABELLER_PLAN_SIG} AS plan_sig
+    FROM transactions_seq
+    WHERE transaction_date <= DATE '{HISTORY_CUTOFF}'
+),
+ranked AS (
+    SELECT
+        *,
+        ROW_NUMBER() OVER (
+            PARTITION BY user_id
+            ORDER BY {LABELLER_ORDER_REVERSED}
+        ) AS rn
+    FROM history
+),
+anchor AS (
+    SELECT
+        user_id,
+        membership_expire_date AS last_expire_date,
+        sequence_group_id AS last_seq_id,
+        sequence_id AS p_tx_id
+    FROM ranked
+    WHERE rn = 1
+),
+prev_txn AS (
+    -- 직전 트랜잭션 (같은 sequence_group 내에서 sequence_id - 1)
+    SELECT a.user_id, t.sequence_id AS pp_tx_id
+    FROM anchor a
+    JOIN transactions_seq t
+        ON a.user_id = t.user_id
+        AND a.last_seq_id = t.sequence_group_id
+        AND a.p_tx_id - 1 = t.sequence_id
+    WHERE a.p_tx_id > 0
+)
+SELECT a.user_id, a.last_expire_date, a.last_seq_id, a.p_tx_id, p.pp_tx_id
+FROM anchor a
+LEFT JOIN prev_txn p ON a.user_id = p.user_id;
+
 UPDATE members_merge m
 SET
-    last_expire_date = fm.last_expire_date,
-    last_seq_id = fm.last_seq_id,
-    p_tx_id = fm.p_tx_id,
-    pp_tx_id = fm.pp_tx_id
-FROM final_mapping fm
-WHERE m.user_id = fm.user_id;
+    last_expire_date = a.last_expire_date,
+    last_seq_id = a.last_seq_id,
+    p_tx_id = a.p_tx_id,
+    pp_tx_id = a.pp_tx_id
+FROM _anchor_temp a
+WHERE m.user_id = a.user_id;
+
+DROP TABLE IF EXISTS _anchor_temp;
+"""
+
+# The cohort is now what the labeller says it is: the expiry implied by history
+# has to land inside the target month. A member with no history transaction, or
+# whose membership already ran into April by the cutoff, belongs to another
+# month's cohort and leaves here.
+EXCLUDE_OUTSIDE_TARGET_MONTH = exclude_users_sql(
+    f"""
+SELECT DISTINCT user_id
+FROM members_merge
+WHERE last_expire_date IS NULL
+   OR last_expire_date < DATE '{TARGET_MONTH_START}'
+   OR last_expire_date > DATE '{TARGET_MONTH_END}'
+""",
+    SEQ_TABLES,
+    temp_table="_outside_target_month_temp",
+)
+
+# The guard that keeps this file honest. Both transactions every payment feature
+# reads — the anchor and the one before it — must sit on the history side, and
+# every anchor expiry must land in the target month. If a future edit
+# reintroduces the legacy search, this step fails rather than quietly shipping a
+# leaking feature table.
+CUTOFF_CONTRACT = f"""
+WITH violations AS (
+    SELECT 'anchor transaction after the cutoff in ' || count(*)::VARCHAR
+           || ' members' AS violation
+    FROM user_last_txn u
+    JOIN transactions_seq t
+        ON u.user_id = t.user_id
+        AND u.last_seq_id = t.sequence_group_id
+        AND u.p_tx_id = t.sequence_id
+    WHERE t.transaction_date > DATE '{HISTORY_CUTOFF}'
+    HAVING count(*) > 0
+
+    UNION ALL
+    SELECT 'prior transaction after the cutoff in ' || count(*)::VARCHAR || ' members'
+    FROM user_last_txn u
+    JOIN transactions_seq t
+        ON u.user_id = t.user_id
+        AND u.last_seq_id = t.sequence_group_id
+        AND u.pp_tx_id = t.sequence_id
+    WHERE t.transaction_date > DATE '{HISTORY_CUTOFF}'
+    HAVING count(*) > 0
+
+    UNION ALL
+    SELECT 'anchor expiry outside the target month in ' || count(*)::VARCHAR || ' members'
+    FROM members_merge
+    WHERE last_expire_date < DATE '{TARGET_MONTH_START}'
+       OR last_expire_date > DATE '{TARGET_MONTH_END}'
+    HAVING count(*) > 0
+)
+SELECT error('cutoff contract failed: ' || string_agg(violation, '; '))
+FROM violations
+HAVING count(*) > 0
 """
 
 ADD_IS_CHURN_TO_MEMBERS = """
@@ -1263,17 +1313,25 @@ NONNEGATIVE_FEATURE_COLUMNS = (
 )
 
 
-def value_contract_sql(table: str = "ml_features") -> str:
+def value_contract_sql(
+    table: str = "ml_features",
+    *,
+    columns: tuple[str, ...] = EXPECTED_ML_FEATURE_COLUMNS,
+    ratios: tuple[str, ...] = RATIO_FEATURE_COLUMNS,
+    binaries: tuple[str, ...] = BINARY_FEATURE_COLUMNS,
+    nonnegatives: tuple[str, ...] = NONNEGATIVE_FEATURE_COLUMNS,
+) -> str:
     """Build the guard that reproduces ``validate_ml_features``.
 
     Row count, one-row-per-user grain and NULL freedom are asserted by
     :meth:`FeatureEngineer.expect`; this covers the three checks that need SQL
     of their own — exact column order, finite floats, and per-column value
     ranges. Each check contributes at most one row, and ``error()`` fires only
-    when at least one of them did.
+    when at least one of them did. The column tuples are parameters so the
+    extended table can be held to the same contract with its own schema.
     """
 
-    expected = ", ".join(f"'{column}'" for column in EXPECTED_ML_FEATURE_COLUMNS)
+    expected = ", ".join(f"'{column}'" for column in columns)
     checks = [
         f"""
         SELECT 'schema mismatch, found ' || list(column_name ORDER BY column_index)::VARCHAR
@@ -1288,28 +1346,28 @@ def value_contract_sql(table: str = "ml_features") -> str:
         SELECT '{column} non-finite in ' || count(*)::VARCHAR || ' rows' AS violation
         FROM {table} WHERE NOT isfinite({column}) HAVING count(*) > 0
         """
-        for column in EXPECTED_ML_FEATURE_COLUMNS
+        for column in columns
     ]
     checks += [
         f"""
         SELECT '{column} outside [0, 1] in ' || count(*)::VARCHAR || ' rows' AS violation
         FROM {table} WHERE {column} < 0 OR {column} > 1 HAVING count(*) > 0
         """
-        for column in RATIO_FEATURE_COLUMNS
+        for column in ratios
     ]
     checks += [
         f"""
         SELECT '{column} outside {{0, 1}} in ' || count(*)::VARCHAR || ' rows' AS violation
         FROM {table} WHERE {column} NOT IN (0, 1) HAVING count(*) > 0
         """
-        for column in BINARY_FEATURE_COLUMNS
+        for column in binaries
     ]
     checks += [
         f"""
         SELECT '{column} below 0 in ' || count(*)::VARCHAR || ' rows' AS violation
         FROM {table} WHERE {column} < 0 HAVING count(*) > 0
         """
-        for column in NONNEGATIVE_FEATURE_COLUMNS
+        for column in nonnegatives
     ]
     violations = "\n        UNION ALL".join(checks)
     return f"""
@@ -1318,6 +1376,123 @@ def value_contract_sql(table: str = "ml_features") -> str:
     FROM violations
     HAVING count(*) > 0
     """
+
+
+# ============================================================================
+# Extended features — the columns logistic regression could not take
+# ============================================================================
+# The first study compressed the raw data into 34 engineered features because a
+# linear model needs scaled, complete, monotone inputs. A forest does not, so
+# these come back. Everything below is read from the history side of the cutoff
+# only, and the anchor's own price falls back through a cancel exactly as the
+# legacy payment features do.
+#
+#   registered_via       registration channel; churn 2.67%..10.98% across codes
+#   city                 city code; churn 3.19%..6.35%
+#   bd / bd_missing      age, 59% of it unusable; 15-24y 8.59% vs 45-59y 3.73%
+#   gender / gender_missing   -1 is our own code for absent, not a KKBox value
+#   plan_list_price      list price of the anchored plan; a 0 price churns 71.5%
+#   is_free_plan         that 0-price case as its own flag
+#   actual_amount_paid   what was actually charged
+#   discount_amount      list price minus charged
+#   sequence_group_count subscription runs so far; 1 run 4.02% -> 5 runs 15.09%
+#   total_tx_count       transactions so far, across every run
+#
+# Deliberately absent: plan_days_diff and the before_*_term columns. They
+# separate churn strongly (>30 days difference churns 55%) but are defined off
+# the same expiry arithmetic the label uses, so they go in only after a leakage
+# audit clears them.
+EXTENDED_FEATURES = f"""
+CREATE OR REPLACE TABLE ml_features_extra AS
+WITH history AS (
+    SELECT * FROM transactions_seq WHERE transaction_date <= DATE '{HISTORY_CUTOFF}'
+),
+tx_history AS (
+    SELECT
+        user_id,
+        CAST(max(sequence_group_id) + 1 AS BIGINT) AS sequence_group_count,
+        CAST(count(*) AS BIGINT) AS total_tx_count
+    FROM history
+    GROUP BY user_id
+),
+priced AS (
+    SELECT
+        ult.user_id,
+        CASE
+            WHEN ult.last_is_cancel = 1 AND pp.plan_list_price IS NOT NULL
+            THEN pp.plan_list_price ELSE p.plan_list_price
+        END AS plan_list_price,
+        CASE
+            WHEN ult.last_is_cancel = 1 AND pp.actual_amount_paid IS NOT NULL
+            THEN pp.actual_amount_paid ELSE p.actual_amount_paid
+        END AS actual_amount_paid
+    FROM user_last_txn ult
+    JOIN transactions_seq p
+        ON ult.user_id = p.user_id
+        AND ult.last_seq_id = p.sequence_group_id
+        AND ult.p_tx_id = p.sequence_id
+    LEFT JOIN transactions_seq pp
+        ON ult.user_id = pp.user_id
+        AND ult.last_seq_id = pp.sequence_group_id
+        AND ult.pp_tx_id = pp.sequence_id
+)
+SELECT
+    m.user_id,
+    m.city,
+    m.registered_via,
+    m.gender,
+    CASE WHEN m.gender = -1 THEN 1 ELSE 0 END AS gender_missing,
+    -- bd carries values from -7168 to 2016; anything outside a plausible age
+    -- becomes 0 and raises its flag rather than dragging a split point with it
+    CASE WHEN m.bd BETWEEN 1 AND 100 THEN m.bd ELSE 0 END AS bd,
+    CASE WHEN m.bd BETWEEN 1 AND 100 THEN 0 ELSE 1 END AS bd_missing,
+    COALESCE(pr.plan_list_price, 0) AS plan_list_price,
+    COALESCE(pr.actual_amount_paid, 0) AS actual_amount_paid,
+    COALESCE(pr.plan_list_price, 0) - COALESCE(pr.actual_amount_paid, 0) AS discount_amount,
+    CASE WHEN COALESCE(pr.plan_list_price, 0) = 0 THEN 1 ELSE 0 END AS is_free_plan,
+    COALESCE(th.sequence_group_count, 0) AS sequence_group_count,
+    COALESCE(th.total_tx_count, 0) AS total_tx_count
+FROM members_merge m
+LEFT JOIN priced pr ON m.user_id = pr.user_id
+LEFT JOIN tx_history th ON m.user_id = th.user_id;
+
+CREATE OR REPLACE TABLE ml_features_widened AS
+SELECT f.*, x.* EXCLUDE (user_id)
+FROM ml_features f
+JOIN ml_features_extra x USING (user_id);
+
+DROP TABLE ml_features;
+ALTER TABLE ml_features_widened RENAME TO ml_features;
+DROP TABLE IF EXISTS ml_features_extra;
+"""
+
+EXTENDED_ONLY_COLUMNS = (
+    "city",
+    "registered_via",
+    "gender",
+    "gender_missing",
+    "bd",
+    "bd_missing",
+    "plan_list_price",
+    "actual_amount_paid",
+    "discount_amount",
+    "is_free_plan",
+    "sequence_group_count",
+    "total_tx_count",
+)
+EXPECTED_EXTENDED_COLUMNS = EXPECTED_ML_FEATURE_COLUMNS + EXTENDED_ONLY_COLUMNS
+EXTENDED_BINARY_COLUMNS = BINARY_FEATURE_COLUMNS + ("gender_missing", "bd_missing", "is_free_plan")
+# gender is -1/0/1 and discount_amount may be negative when a member overpays,
+# so neither joins the non-negative set.
+EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
+    "city",
+    "registered_via",
+    "bd",
+    "plan_list_price",
+    "actual_amount_paid",
+    "sequence_group_count",
+    "total_tx_count",
+)
 
 
 # ============================================================================
@@ -1427,9 +1602,14 @@ def value_contract_sql(table: str = "ml_features") -> str:
         EXCLUDE_CONSECUTIVE_CANCELS,
         desc="drop members with two cancels in a row",
     )
+    # ---- anchor -----------------------------------------------------------
     .sql(
-        ADD_MARCH_ANCHOR,
-        desc="pin each member to the transaction deciding their March 2017 standing",
+        ANCHOR_FROM_HISTORY,
+        desc="pin each member to the last transaction the label's history side can see",
+    )
+    .sql(
+        EXCLUDE_OUTSIDE_TARGET_MONTH,
+        desc="keep only members whose history-implied expiry lands in March 2017",
     )
     .sql(
         ADD_IS_CHURN_TO_MEMBERS,
@@ -1449,6 +1629,10 @@ def value_contract_sql(table: str = "ml_features") -> str:
         desc="last effective transaction per member; cancels fall back to the prior paid one",
     )
     .expect("user_last_txn", key="user_id", reference_table="members_merge")
+    .sql(
+        CUTOFF_CONTRACT,
+        desc="no transaction the label depends on may reach a feature",
+    )
     .sql(
         USER_MEMBERSHIP_HISTORY,
         desc="summarise the transactions preceding the last one in the same sequence",
@@ -1488,13 +1672,45 @@ def value_contract_sql(table: str = "ml_features") -> str:
         value_contract_sql(),
         desc="enforce the legacy schema, finiteness and value-range contract",
     )
-    # ---- report + export --------------------------------------------------
+    # ---- corrected output, legacy schema -----------------------------------
     .summary(desc="the whole database set against the merged tables it started from")
-    .table_summary(("ml_features",), desc="the delivered feature table")
+    .table_summary(("ml_features",), desc="the corrected feature table, legacy's 34 columns")
     .export(
         FEATURE_OUTPUT,
         table="ml_features",
         overwrite=True,
-        desc="write the feature table for training",
+        desc="write the corrected feature table for training",
+    )
+    .export(
+        db_path=BASE_DB_OUTPUT,
+        overwrite=True,
+        desc="snapshot the corrected database before anything is added to it",
+    )
+    # ---- extended output ---------------------------------------------------
+    .sql(
+        EXTENDED_FEATURES,
+        desc="restore the columns a linear model could not use",
+    )
+    .expect(
+        "ml_features",
+        columns=len(EXPECTED_EXTENDED_COLUMNS),
+        nulls=0,
+        key="user_id",
+        reference_table="members_merge",
+    )
+    .sql(
+        value_contract_sql(
+            columns=EXPECTED_EXTENDED_COLUMNS,
+            binaries=EXTENDED_BINARY_COLUMNS,
+            nonnegatives=EXTENDED_NONNEGATIVE_COLUMNS,
+        ),
+        desc="hold the extended table to the same contract with its own schema",
+    )
+    .table_summary(("ml_features",), desc="the extended feature table")
+    .export(
+        EXTENDED_FEATURE_OUTPUT,
+        table="ml_features",
+        overwrite=True,
+        desc="write the extended feature table for training",
     )
 )
