@@ -174,7 +174,7 @@ def test_cohort_follows_the_labeller_not_the_march_expiry_search(tmp_path: Path)
     try:
         rows = connection.execute(
             "SELECT map.msno, m.last_expire_date "
-            "FROM members_merge m JOIN user_id_map map USING (user_id) ORDER BY map.msno"
+            "FROM members m JOIN user_id_map map USING (user_id) ORDER BY map.msno"
         ).fetchall()
         anchors_after_cutoff = connection.execute(
             "SELECT count(*) FROM user_last_txn u JOIN transactions_seq t "

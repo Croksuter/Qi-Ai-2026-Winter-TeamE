@@ -48,6 +48,20 @@ had to drop come back. See ``EXTENDED_FEATURES``.
 Stages: ingest, merge, filters, sequences, anchor, features, export.
 Normalisation, unchanged: secs -> hours (/3600), days -> months (/30).
 
+Table names differ from the legacy file, which carried a ``_merge`` suffix from
+the days when a merged table sat beside its sources. Nothing sits beside them
+here — every source is dropped once consumed — so the four working tables are
+just ``members``, ``train``, ``transactions`` and ``user_logs``.
+
+``train`` also changes shape. The legacy code let the March snapshot overwrite
+the February one and kept both raw snapshots around, because the churn-transition
+filter had to join them by the original string msno that the merged tables give
+up when they take integer ids. Keeping one column per snapshot —
+``is_churn_v1``, ``is_churn_v2`` — answers that need inside the table itself:
+the filter becomes a WHERE, both raw snapshots can go, and the two questions
+(did they lapse after a February expiry, after a March one) stop being conflated
+in a single ``is_churn``.
+
 Run it directly; it takes no arguments.
 
     python src/feature_engineer_for_ml.py
@@ -76,7 +90,7 @@ THREADS = 8
 MEMORY_LIMIT = "6GB"
 
 # The four tables every user-level filter has to keep in step with each other.
-MERGE_TABLES = ("train_merge", "transactions_merge", "user_logs_merge", "members_merge")
+MERGE_TABLES = ("train", "transactions", "user_logs", "members")
 SEQ_TABLES = (*MERGE_TABLES, "transactions_seq")
 
 # Window functions must not depend on DuckDB's physical scan order. Rows that
@@ -131,12 +145,12 @@ def exclude_users_sql(subquery: str, tables=SEQ_TABLES, *, temp_table: str) -> s
     for table in tables:
         statements += [
             (
-                f"CREATE OR REPLACE TABLE {table}_filtered AS "
+                f"CREATE OR REPLACE TABLE {table}_kept AS "
                 f"SELECT * FROM {table} "
                 f"WHERE user_id NOT IN (SELECT user_id FROM {temp_table});"
             ),
             f"DROP TABLE {table};",
-            f"ALTER TABLE {table}_filtered RENAME TO {table};",
+            f"ALTER TABLE {table}_kept RENAME TO {table};",
         ]
     statements.append(f"DROP TABLE IF EXISTS {temp_table};")
     return "\n".join(statements)
@@ -151,44 +165,46 @@ def exclude_users_sql(subquery: str, tables=SEQ_TABLES, *, temp_table: str) -> s
 # train v1/v2 survive as real tables because the churn-transition filter joins
 # them by their original string msno.
 INGEST_AND_MERGE = """
-ALTER TABLE train RENAME TO raw_train_v1;
-ALTER TABLE train_v2 RENAME TO raw_train_v2;
+-- the raw v1 snapshots take a _v1 suffix so the merged tables can hold the
+-- plain names; train_v2 and user_logs_v2 already carry theirs
+ALTER TABLE train RENAME TO train_v1;
+ALTER TABLE transactions RENAME TO transactions_v1;
+ALTER TABLE user_logs RENAME TO user_logs_v1;
 
 -- members: members_v3 adopted as-is
-CREATE OR REPLACE TABLE members_merge AS SELECT * FROM members_v3;
+CREATE OR REPLACE TABLE members AS SELECT * FROM members_v3;
 
--- train: v2 supersedes v1 for the same member
-CREATE OR REPLACE TABLE train_merge AS
-SELECT *
-EXCLUDE (rn, priority)
-FROM (
-    SELECT
-        *,
-        row_number() OVER (PARTITION BY msno ORDER BY priority) AS rn
-    FROM (
-        SELECT t2.*, 0 AS priority FROM raw_train_v2 t2
-        UNION ALL
-        SELECT t1.*, 1 AS priority FROM raw_train_v1 t1
-    ) u
-) ranked
-WHERE rn = 1;
+-- train: the two snapshots are two different questions about the same member —
+-- did they lapse after a February expiry, and after a March one — so they get a
+-- column each rather than one overwriting the other. A member present in only
+-- one snapshot keeps NULL in the other, which is what makes the churn-transition
+-- filter below a plain WHERE instead of a join.
+CREATE OR REPLACE TABLE train AS
+SELECT
+    COALESCE(v1.msno, v2.msno) AS msno,
+    v1.is_churn AS is_churn_v1,
+    v2.is_churn AS is_churn_v2
+FROM train_v1 v1
+FULL OUTER JOIN train_v2 v2 ON v1.msno = v2.msno;
 
 -- transactions, user_logs: plain concatenation of both snapshots
-CREATE OR REPLACE TABLE transactions_merge AS
-SELECT * FROM transactions
+CREATE OR REPLACE TABLE transactions AS
+SELECT * FROM transactions_v1
 UNION ALL
 SELECT * FROM transactions_v2;
 
-CREATE OR REPLACE TABLE user_logs_merge AS
-SELECT * FROM user_logs
+CREATE OR REPLACE TABLE user_logs AS
+SELECT * FROM user_logs_v1
 UNION ALL
 SELECT * FROM user_logs_v2;
 
--- the raw copies have been consumed; the submission templates never were
+-- every source is consumed; the submission templates never were
+DROP TABLE train_v1;
+DROP TABLE train_v2;
 DROP TABLE members_v3;
-DROP TABLE transactions;
+DROP TABLE transactions_v1;
 DROP TABLE transactions_v2;
-DROP TABLE user_logs;
+DROP TABLE user_logs_v1;
 DROP TABLE user_logs_v2;
 DROP TABLE IF EXISTS sample_submission_zero;
 DROP TABLE IF EXISTS sample_submission_v2;
@@ -228,10 +244,10 @@ WHERE msno IS NOT NULL AND msno <> '';
 _COMMON = " INTERSECT ".join(f"SELECT DISTINCT msno FROM {table}" for table in MERGE_TABLES)
 _COMMON_FILTER = "\n".join(
     f"""
-CREATE OR REPLACE TABLE {table}_filtered AS
+CREATE OR REPLACE TABLE {table}_kept AS
 SELECT t.* FROM {table} t WHERE t.msno IN (SELECT msno FROM _common_msno_temp);
 DROP TABLE {table};
-ALTER TABLE {table}_filtered RENAME TO {table};
+ALTER TABLE {table}_kept RENAME TO {table};
 """
     for table in MERGE_TABLES
 )
@@ -246,12 +262,15 @@ DROP TABLE IF EXISTS _common_msno_temp;
 # ============================================================================
 # Only members who were still subscribed in February (v1 is_churn = 0) can be
 # asked whether they churned in March. v1 = 1 is either a re-subscription or an
-# already-departed member; both are dropped.
+# already-departed member; both are dropped. A member missing from either
+# snapshot is dropped too, and falls out for free: NULL satisfies neither
+# comparison, which is exactly what the inner join between the two snapshots
+# used to express.
 _TRANSITION_FILTER = "\n".join(
     f"""
 CREATE OR REPLACE TABLE {table}_transition_filtered AS
 SELECT target.* FROM {table} AS target
-JOIN _eligible_transition_users AS eligible ON target.msno = eligible.user_id;
+JOIN _eligible_transition_users AS eligible ON target.msno = eligible.msno;
 DROP TABLE {table};
 ALTER TABLE {table}_transition_filtered RENAME TO {table};
 """
@@ -259,11 +278,9 @@ ALTER TABLE {table}_transition_filtered RENAME TO {table};
 )
 FILTER_CHURN_TRANSITION = f"""
 CREATE OR REPLACE TABLE _eligible_transition_users AS
-SELECT DISTINCT mapping.user_id
-FROM raw_train_v1 AS v1
-JOIN raw_train_v2 AS v2 USING (msno)
-JOIN user_id_map AS mapping USING (msno)
-WHERE v1.is_churn = 0 AND v2.is_churn IN (0, 1);
+SELECT msno
+FROM train
+WHERE is_churn_v1 = 0 AND is_churn_v2 IN (0, 1);
 {_TRANSITION_FILTER}
 DROP TABLE IF EXISTS _eligible_transition_users;
 """
@@ -272,7 +289,7 @@ DROP TABLE IF EXISTS _eligible_transition_users;
 # Gender, dates, column rename
 # ============================================================================
 NORMALISE_GENDER = """
-CREATE OR REPLACE TABLE members_merge_temp AS
+CREATE OR REPLACE TABLE members_temp AS
 SELECT
     CASE
         WHEN gender IS NULL THEN -1
@@ -281,19 +298,19 @@ SELECT
         ELSE -1
     END AS gender,
     * EXCLUDE (gender)
-FROM members_merge;
-DROP TABLE members_merge;
-ALTER TABLE members_merge_temp RENAME TO members_merge;
+FROM members;
+DROP TABLE members;
+ALTER TABLE members_temp RENAME TO members;
 """
 
 # The legacy converter walked every column whose name matched a date pattern and
 # whose values were 8-digit integers. On this schema that resolves to exactly
 # these four columns.
 _DATE_COLUMNS = (
-    ("members_merge", "registration_init_time"),
-    ("transactions_merge", "transaction_date"),
-    ("transactions_merge", "membership_expire_date"),
-    ("user_logs_merge", "date"),
+    ("members", "registration_init_time"),
+    ("transactions", "transaction_date"),
+    ("transactions", "membership_expire_date"),
+    ("user_logs", "date"),
 )
 CONVERT_DATES = "\n".join(
     f"""
@@ -320,7 +337,7 @@ RENAME_TO_USER_ID = "\n".join(
 EXCLUDE_DUPLICATE_TRANSACTIONS = exclude_users_sql(
     """
 WITH non_cancel_txns AS (
-    SELECT * FROM transactions_merge WHERE is_cancel = 0
+    SELECT * FROM transactions WHERE is_cancel = 0
 ),
 user_date_counts AS (
     SELECT user_id, transaction_date
@@ -337,7 +354,7 @@ SELECT DISTINCT user_id FROM user_date_counts
 # Negative or beyond-24h listening totals are corrupt readings, not zero
 # listening, so they become NULL and then take their member with them.
 NULLIFY_TOTAL_SECS = """
-CREATE OR REPLACE TABLE user_logs_merge_temp AS
+CREATE OR REPLACE TABLE user_logs_temp AS
 SELECT
     * EXCLUDE (total_secs),
     CASE
@@ -345,13 +362,13 @@ SELECT
         WHEN total_secs > 86400 THEN NULL
         ELSE total_secs
     END AS total_secs
-FROM user_logs_merge;
-DROP TABLE user_logs_merge;
-ALTER TABLE user_logs_merge_temp RENAME TO user_logs_merge;
+FROM user_logs;
+DROP TABLE user_logs;
+ALTER TABLE user_logs_temp RENAME TO user_logs;
 """
 
 EXCLUDE_NULL_TOTAL_SECS = exclude_users_sql(
-    "SELECT DISTINCT user_id FROM user_logs_merge WHERE total_secs IS NULL",
+    "SELECT DISTINCT user_id FROM user_logs WHERE total_secs IS NULL",
     MERGE_TABLES,
     temp_table="_null_total_secs_users_temp",
 )
@@ -359,7 +376,7 @@ EXCLUDE_NULL_TOTAL_SECS = exclude_users_sql(
 EXCLUDE_OUT_OF_RANGE_EXPIRY = exclude_users_sql(
     """
 SELECT DISTINCT user_id
-FROM transactions_merge
+FROM transactions
 WHERE YEAR(membership_expire_date) < 2015
    OR YEAR(membership_expire_date) > 2017
 """,
@@ -388,7 +405,7 @@ WITH ordered_txn AS (
             PARTITION BY user_id
             ORDER BY {TRANSACTION_ORDER_BY}
         ) AS prev_expire_date
-    FROM transactions_merge
+    FROM transactions
 ),
 with_gap AS (
     -- Step 2: 이전 expire_date로부터의 일수 계산 및 시퀀스 끊김 여부 판단
@@ -638,10 +655,10 @@ WHERE is_cancel = 1 AND prev_is_cancel = 1
 # fix-up: a cancel that lands last simply carries its own shortened expiry,
 # exactly as the Scala does.
 ANCHOR_FROM_HISTORY = f"""
-ALTER TABLE members_merge ADD COLUMN last_expire_date DATE;
-ALTER TABLE members_merge ADD COLUMN last_seq_id BIGINT;
-ALTER TABLE members_merge ADD COLUMN p_tx_id BIGINT;
-ALTER TABLE members_merge ADD COLUMN pp_tx_id BIGINT;
+ALTER TABLE members ADD COLUMN last_expire_date DATE;
+ALTER TABLE members ADD COLUMN last_seq_id BIGINT;
+ALTER TABLE members ADD COLUMN p_tx_id BIGINT;
+ALTER TABLE members ADD COLUMN pp_tx_id BIGINT;
 
 CREATE OR REPLACE TABLE _anchor_temp AS
 WITH history AS (
@@ -688,7 +705,7 @@ SELECT a.user_id, a.last_expire_date, a.last_seq_id, a.p_tx_id, p.pp_tx_id
 FROM anchor a
 LEFT JOIN prev_txn p ON a.user_id = p.user_id;
 
-UPDATE members_merge m
+UPDATE members m
 SET
     last_expire_date = a.last_expire_date,
     last_seq_id = a.last_seq_id,
@@ -707,7 +724,7 @@ DROP TABLE IF EXISTS _anchor_temp;
 EXCLUDE_OUTSIDE_TARGET_MONTH = exclude_users_sql(
     f"""
 SELECT DISTINCT user_id
-FROM members_merge
+FROM members
 WHERE last_expire_date IS NULL
    OR last_expire_date < DATE '{TARGET_MONTH_START}'
    OR last_expire_date > DATE '{TARGET_MONTH_END}'
@@ -745,7 +762,7 @@ WITH violations AS (
 
     UNION ALL
     SELECT 'anchor expiry outside the target month in ' || count(*)::VARCHAR || ' members'
-    FROM members_merge
+    FROM members
     WHERE last_expire_date < DATE '{TARGET_MONTH_START}'
        OR last_expire_date > DATE '{TARGET_MONTH_END}'
     HAVING count(*) > 0
@@ -755,17 +772,21 @@ FROM violations
 HAVING count(*) > 0
 """
 
+# The label is the March cohort's, so it comes from the v2 snapshot by name
+# rather than from a column that silently resolved to it. Every member left has
+# both snapshots — the churn-transition filter saw to that — and is_churn_v1 is
+# 0 for all of them, which is the cohort restriction written into the data.
 ADD_IS_CHURN_TO_MEMBERS = """
-ALTER TABLE members_merge ADD COLUMN is_churn BIGINT;
-UPDATE members_merge m
-SET is_churn = t.is_churn
-FROM train_merge t
+ALTER TABLE members ADD COLUMN is_churn BIGINT;
+UPDATE members m
+SET is_churn = t.is_churn_v2
+FROM train t
 WHERE m.user_id = t.user_id;
 """
 
 ADD_TOTAL_HOURS = """
-ALTER TABLE user_logs_merge ADD COLUMN total_hours DOUBLE;
-UPDATE user_logs_merge SET total_hours = total_secs * 1.0 / 3600;
+ALTER TABLE user_logs ADD COLUMN total_hours DOUBLE;
+UPDATE user_logs SET total_hours = total_secs * 1.0 / 3600;
 """
 
 
@@ -831,7 +852,7 @@ SELECT
         ELSE t.transaction_date
     END AS log_start_date,
     m.last_expire_date AS log_end_date
-FROM members_merge m
+FROM members m
 JOIN transactions_seq t
     ON m.user_id = t.user_id
     AND m.last_seq_id = t.sequence_group_id
@@ -873,7 +894,7 @@ SELECT
     -- had_churn: 이전에 churn한 적 있는지
     CASE WHEN m.last_seq_id > 0 THEN 1 ELSE 0 END AS had_churn
 
-FROM members_merge m
+FROM members m
 WHERE m.last_expire_date IS NOT NULL
 """
 
@@ -894,7 +915,7 @@ SELECT
     -- 멤버십 만료일 기준 역산 일수
     ult.log_end_date - ul.date AS days_before_expire,
     ult.membership_period
-FROM user_logs_merge ul
+FROM user_logs ul
 JOIN user_last_txn ult ON ul.user_id = ult.user_id
 WHERE ul.date >= ult.log_start_date
   AND ul.date < ult.log_end_date
@@ -1174,7 +1195,7 @@ SELECT
             THEN (p.membership_expire_date - pp.transaction_date) / 30.0
         ELSE (p.membership_expire_date - p.transaction_date) / 30.0
     END AS actual_plan_months
-FROM members_merge m
+FROM members m
 JOIN transactions_seq p
     ON m.user_id = p.user_id
     AND m.last_seq_id = p.sequence_group_id
@@ -1233,7 +1254,7 @@ SELECT
     mem.registration_dur,
     mem.actual_plan_months
 
-FROM members_merge m
+FROM members m
 LEFT JOIN user_logs_features ul ON m.user_id = ul.user_id
 LEFT JOIN transactions_features tx ON m.user_id = tx.user_id
 LEFT JOIN members_features mem ON m.user_id = mem.user_id
@@ -1462,7 +1483,7 @@ SELECT
     CASE WHEN COALESCE(pr.plan_list_price, 0) = 0 THEN 1 ELSE 0 END AS is_free_plan,
     COALESCE(th.sequence_group_count, 0) AS sequence_group_count,
     COALESCE(th.total_tx_count, 0) AS total_tx_count
-FROM members_merge m
+FROM members m
 LEFT JOIN priced pr ON m.user_id = pr.user_id
 LEFT JOIN tx_history th ON m.user_id = th.user_id;
 
@@ -1639,7 +1660,7 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
         USER_LAST_TXN,
         desc="last effective transaction per member; cancels fall back to the prior paid one",
     )
-    .expect("user_last_txn", key="user_id", reference_table="members_merge")
+    .expect("user_last_txn", key="user_id", reference_table="members")
     .sql(
         CUTOFF_CONTRACT,
         desc="no transaction the label depends on may reach a feature",
@@ -1648,7 +1669,7 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
         USER_MEMBERSHIP_HISTORY,
         desc="summarise the transactions preceding the last one in the same sequence",
     )
-    .expect("user_membership_history", key="user_id", reference_table="members_merge")
+    .expect("user_membership_history", key="user_id", reference_table="members")
     .sql(
         USER_LOGS_FILTERED,
         desc="keep only listening logs inside the final membership window",
@@ -1657,17 +1678,17 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
         USER_LOGS_FEATURES,
         desc="22 listening features; members without logs fall back to zeros and the full period",
     )
-    .expect("user_logs_features", columns=23, key="user_id", reference_table="members_merge")
+    .expect("user_logs_features", columns=23, key="user_id", reference_table="members")
     .sql(
         TRANSACTIONS_FEATURES,
         desc="8 payment features, reading through a cancel to the transaction it cancelled",
     )
-    .expect("transactions_features", columns=9, key="user_id", reference_table="members_merge")
+    .expect("transactions_features", columns=9, key="user_id", reference_table="members")
     .sql(
         MEMBERS_FEATURES,
         desc="2 tenure features in months",
     )
-    .expect("members_features", columns=3, key="user_id", reference_table="members_merge")
+    .expect("members_features", columns=3, key="user_id", reference_table="members")
     .sql(
         ML_FEATURES,
         desc="join the three feature families onto the member grain",
@@ -1677,7 +1698,7 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
         columns=len(EXPECTED_ML_FEATURE_COLUMNS),
         nulls=0,
         key="user_id",
-        reference_table="members_merge",
+        reference_table="members",
     )
     .sql(
         value_contract_sql(),
@@ -1707,7 +1728,7 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
         columns=len(EXPECTED_EXTENDED_COLUMNS),
         nulls=0,
         key="user_id",
-        reference_table="members_merge",
+        reference_table="members",
     )
     .sql(
         value_contract_sql(
