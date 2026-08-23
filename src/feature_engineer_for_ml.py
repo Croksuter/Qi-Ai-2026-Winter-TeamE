@@ -3,7 +3,7 @@
 One chain, one file, two databases. The first study ran logistic regression on
 the pipeline preserved verbatim in ``feature_engineer_for_ml.legacy.py``. The
 second study keeps the problem in machine learning but widens the model family
-(random forests and friends), which forces two changes the legacy code could
+(random forests and friends), which forces three changes the legacy code could
 survive but a tree ensemble cannot.
 
 **The anchor was leaking the label.** The legacy pipeline searched the whole
@@ -25,9 +25,21 @@ will not survive contact with anything real.
 
 This file replaces the anchor with the labeller's own definition (see
 ``ANCHOR_FROM_HISTORY``) and drops members whose resulting expiry is outside
-March. Everything else — the merge, the quality filters, the sequence
-arithmetic, the 34 feature formulas — is the legacy code untouched, so the two
-pipelines stay comparable one variable at a time.
+March.
+
+**The cohort was narrower than the competition's.** train_v2 and
+sample_submission_zero name the same 970,960 members — the first round's test
+set handed back with its labels revealed — and that is the March cohort. The
+first study kept only the part of it whose February label was 0, which reads as
+a clean "was subscribed, then lapsed" story but discards the two groups a churn
+model most needs: 16,321 members who had already lapsed in February and
+re-subscribed, of whom 67.72% lapse again, and 89,259 whose membership had no
+February expiry at all. The cohort is now everyone the March snapshot labels
+(see ``FILTER_TO_MARCH_COHORT``); ``train.is_churn_v1`` survives so the narrower
+one can be reimposed when the two studies are compared.
+
+The quality filters, the sequence arithmetic and the 34 feature formulas are the
+legacy code untouched.
 
 The chain works throughout on ``kkbox-for-ml.build.duckdb``, a disposable copy of
 the canonical raw database that deletes itself when the chain closes, and copies
@@ -54,9 +66,9 @@ here — every source is dropped once consumed — so the four working tables ar
 just ``members``, ``train``, ``transactions`` and ``user_logs``.
 
 ``train`` also changes shape. The legacy code let the March snapshot overwrite
-the February one and kept both raw snapshots around, because the churn-transition
-filter had to join them by the original string msno that the merged tables give
-up when they take integer ids. Keeping one column per snapshot —
+the February one and kept both raw snapshots around, because the cohort filter
+had to join them by the original string msno that the merged tables give up when
+they take integer ids. Keeping one column per snapshot —
 ``is_churn_v1``, ``is_churn_v2`` — answers that need inside the table itself:
 the filter becomes a WHERE, both raw snapshots can go, and the two questions
 (did they lapse after a February expiry, after a March one) stop being conflated
@@ -160,10 +172,9 @@ def exclude_users_sql(subquery: str, tables=SEQ_TABLES, *, temp_table: str) -> s
 # Ingest + merge tables
 # ============================================================================
 # The working database is already a copy of the canonical raw one, so the raw
-# tables are local: rename the train pair to the logical names the legacy code
-# used, build the merge tables from the rest, and drop what has been consumed.
-# train v1/v2 survive as real tables because the churn-transition filter joins
-# them by their original string msno.
+# tables are local: give the v1 snapshots a suffix so the merged tables can take
+# the plain names, build the merged tables, and drop every source once consumed.
+# Nothing raw survives this step.
 INGEST_AND_MERGE = """
 -- the raw v1 snapshots take a _v1 suffix so the merged tables can hold the
 -- plain names; train_v2 and user_logs_v2 already carry theirs
@@ -177,8 +188,8 @@ CREATE OR REPLACE TABLE members AS SELECT * FROM members_v3;
 -- train: the two snapshots are two different questions about the same member —
 -- did they lapse after a February expiry, and after a March one — so they get a
 -- column each rather than one overwriting the other. A member present in only
--- one snapshot keeps NULL in the other, which is what makes the churn-transition
--- filter below a plain WHERE instead of a join.
+-- one snapshot keeps NULL in the other, which is what lets the cohort filter
+-- below be a plain WHERE instead of a join between the two snapshots.
 CREATE OR REPLACE TABLE train AS
 SELECT
     COALESCE(v1.msno, v2.msno) AS msno,
@@ -258,31 +269,38 @@ DROP TABLE IF EXISTS _common_msno_temp;
 """
 
 # ============================================================================
-# Churn transition
+# March cohort
 # ============================================================================
-# Only members who were still subscribed in February (v1 is_churn = 0) can be
-# asked whether they churned in March. v1 = 1 is either a re-subscription or an
-# already-departed member; both are dropped. A member missing from either
-# snapshot is dropped too, and falls out for free: NULL satisfies neither
-# comparison, which is exactly what the inner join between the two snapshots
-# used to express.
-_TRANSITION_FILTER = "\n".join(
+# The cohort is everyone the March snapshot labels, which is what the
+# competition means by the March cohort: train_v2 and sample_submission_zero
+# name the same 970,960 members, the second study's test set handed back with
+# its labels revealed.
+#
+# The first study narrowed that further, keeping only members whose February
+# label was 0 — still subscribed going in, so the March question is about a
+# lapse rather than a re-subscription. That is a defensible research choice but
+# it is not the competition's, and it drops the two groups a churn model most
+# needs to see: 16,321 members who had already lapsed in February and came back
+# (67.72% of them lapse again), and 89,259 whose membership simply had no
+# February expiry. Both are ordinary March-cohort members. The restriction is
+# gone; is_churn_v1 survives in `train` so it can be reimposed for comparison.
+_LABELLED_FILTER = "\n".join(
     f"""
-CREATE OR REPLACE TABLE {table}_transition_filtered AS
+CREATE OR REPLACE TABLE {table}_labelled AS
 SELECT target.* FROM {table} AS target
-JOIN _eligible_transition_users AS eligible ON target.msno = eligible.msno;
+JOIN _march_cohort_members AS cohort ON target.msno = cohort.msno;
 DROP TABLE {table};
-ALTER TABLE {table}_transition_filtered RENAME TO {table};
+ALTER TABLE {table}_labelled RENAME TO {table};
 """
     for table in MERGE_TABLES
 )
-FILTER_CHURN_TRANSITION = f"""
-CREATE OR REPLACE TABLE _eligible_transition_users AS
+FILTER_TO_MARCH_COHORT = f"""
+CREATE OR REPLACE TABLE _march_cohort_members AS
 SELECT msno
 FROM train
-WHERE is_churn_v1 = 0 AND is_churn_v2 IN (0, 1);
-{_TRANSITION_FILTER}
-DROP TABLE IF EXISTS _eligible_transition_users;
+WHERE is_churn_v2 IN (0, 1);
+{_LABELLED_FILTER}
+DROP TABLE IF EXISTS _march_cohort_members;
 """
 
 # ============================================================================
@@ -773,9 +791,13 @@ HAVING count(*) > 0
 """
 
 # The label is the March cohort's, so it comes from the v2 snapshot by name
-# rather than from a column that silently resolved to it. Every member left has
-# both snapshots — the churn-transition filter saw to that — and is_churn_v1 is
-# 0 for all of them, which is the cohort restriction written into the data.
+# rather than from a column that silently resolved to it.
+#
+# is_churn_v1 is NOT a feature and must never become one. February's label is
+# settled by whether the member renewed during March, which is on the far side
+# of HISTORY_CUTOFF — it is the same future the March label is read from. It
+# stays in `train` only so the first study's narrower cohort can be reimposed
+# (WHERE is_churn_v1 = 0) when the two studies are compared.
 ADD_IS_CHURN_TO_MEMBERS = """
 ALTER TABLE members ADD COLUMN is_churn BIGINT;
 UPDATE members m
@@ -1337,11 +1359,27 @@ NONNEGATIVE_FEATURE_COLUMNS = (
     "week_4",
     "payment_plan_months",
     "payment_method_id",
-    "membership_months",
+    # membership_months is checked separately: see MEMBERSHIP_MONTHS_CHECK
     "tx_seq_length",
     "registration_dur",
     "actual_plan_months",
 )
+
+
+# membership_months is the one feature allowed below zero. It measures
+# MAX(expiry) - MIN(transaction date) over the transactions preceding the anchor
+# in its subscription run, and a cancel can roll the expiry back past the first
+# transaction of that run, which makes the span negative. That is a faithful
+# reading of the ledger, not a corruption, so it stays — but only where such a
+# cancel actually exists. Anything else going negative is a real defect and this
+# check still catches it. The legacy cohort never saw the case; widening to the
+# competition's cohort surfaced it in one member.
+MEMBERSHIP_MONTHS_CHECK = """
+        SELECT 'membership_months below 0 without a preceding cancel in '
+               || count(*)::VARCHAR || ' rows' AS violation
+        FROM {table} WHERE membership_months < 0 AND cancel_exist = 0
+        HAVING count(*) > 0
+"""
 
 
 def value_contract_sql(
@@ -1351,6 +1389,7 @@ def value_contract_sql(
     ratios: tuple[str, ...] = RATIO_FEATURE_COLUMNS,
     binaries: tuple[str, ...] = BINARY_FEATURE_COLUMNS,
     nonnegatives: tuple[str, ...] = NONNEGATIVE_FEATURE_COLUMNS,
+    extra_checks: tuple[str, ...] = (),
 ) -> str:
     """Build the guard that reproduces ``validate_ml_features``.
 
@@ -1400,6 +1439,7 @@ def value_contract_sql(
         """
         for column in nonnegatives
     ]
+    checks += list(extra_checks)
     violations = "\n        UNION ALL".join(checks)
     return f"""
     WITH violations AS ({violations})
@@ -1565,8 +1605,8 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
         desc="keep only members present in all four tables",
     )
     .sql(
-        FILTER_CHURN_TRANSITION,
-        desc="keep only members still subscribed in February, who can churn in March",
+        FILTER_TO_MARCH_COHORT,
+        desc="keep the members the March snapshot labels, which is the competition cohort",
     )
     .sql(
         NORMALISE_GENDER,
@@ -1701,7 +1741,7 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
         reference_table="members",
     )
     .sql(
-        value_contract_sql(),
+        value_contract_sql(extra_checks=(MEMBERSHIP_MONTHS_CHECK.format(table="ml_features"),)),
         desc="enforce the legacy schema, finiteness and value-range contract",
     )
     # ---- corrected output, legacy schema -----------------------------------
@@ -1735,6 +1775,7 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
             columns=EXPECTED_EXTENDED_COLUMNS,
             binaries=EXTENDED_BINARY_COLUMNS,
             nonnegatives=EXTENDED_NONNEGATIVE_COLUMNS,
+            extra_checks=(MEMBERSHIP_MONTHS_CHECK.format(table="ml_features"),),
         ),
         desc="hold the extended table to the same contract with its own schema",
     )
