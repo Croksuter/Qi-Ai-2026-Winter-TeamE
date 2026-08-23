@@ -134,12 +134,15 @@ def test_failed_database_export_preserves_previous_destination(tmp_path, monkeyp
     _execute(source, "CREATE TABLE values_table AS SELECT 'new' AS value")
     _execute(exported, "CREATE TABLE values_table AS SELECT 'old' AS value")
 
-    def fail_after_partial_copy(source_path: Path, destination_path: Path) -> None:
-        del source_path
-        Path(destination_path).write_bytes(b"incomplete")
+    # The export rewrites the whole database beside the destination and only
+    # then swaps it in. Failing the swap is the moment that matters: the
+    # destination must still hold the previous export, and the database written
+    # beside it has to go.
+    def fail_the_swap(source_path: object, destination_path: object) -> None:
+        del source_path, destination_path
         raise OSError("disk full")
 
-    monkeypatch.setattr("kkbox.feature_engineering.shutil.copy2", fail_after_partial_copy)
+    monkeypatch.setattr("kkbox.feature_engineering.os.replace", fail_the_swap)
 
     with pytest.raises(OSError, match="disk full"):
         FeatureEngineer(source).export(db_path=exported, overwrite=True)
@@ -289,9 +292,7 @@ def test_summary_compares_chain_baseline_to_current_column_quality(tmp_path, cap
     current_output = _plain(capsys.readouterr().out)
     assert "STEP 03 · summary · BASELINE (S01) ↔ CURRENT · TABLES" in current_output
     assert "STEP 03 · summary · BASELINE (S01) ↔ CURRENT · COLUMNS · QUALITY" in current_output
-    assert (
-        "STEP 03 · summary · BASELINE (S01) ↔ CURRENT · COLUMNS · DISTRIBUTION" in current_output
-    )
+    assert "STEP 03 · summary · BASELINE (S01) ↔ CURRENT · COLUMNS · DISTRIBUTION" in current_output
 
     record = engineer.operation_history[-1]
     score = record["comparison"]["tables"]["features"]["target_columns"]["score"]
@@ -620,9 +621,7 @@ def test_state_decides_how_a_metric_cell_renders() -> None:
     assert observability.transition_cell("created", None, 650_419).plain == "650,419"
     assert observability.transition_cell("retained", 10, 13).plain == "10 ――(Δ +3)――→ 13"
     assert (
-        observability.transition_cell(
-            "created", None, "BIGINT", pair=observability.pair_cell
-        ).plain
+        observability.transition_cell("created", None, "BIGINT", pair=observability.pair_cell).plain
         == "BIGINT"
     )
 

@@ -374,7 +374,7 @@ class FeatureEngineer:
                 raise FeatureEngineeringError(
                     "database export destination must differ from the working database"
                 )
-            self._copy_database(self.db_path, destination, overwrite=overwrite)
+            self._clone_database(self.db_path, destination, overwrite=overwrite)
             self._completed_steps.append("export_database")
             return self
 
@@ -707,8 +707,7 @@ class FeatureEngineer:
                     )
 
             domain = " UNION ".join(
-                f"SELECT CAST({self._quote(col)} AS VARCHAR) AS source_id "
-                f"FROM {self._quote(table)}"
+                f"SELECT CAST({self._quote(col)} AS VARCHAR) AS source_id FROM {self._quote(table)}"
                 for table, col in pairs
             )
             generator = (
@@ -842,8 +841,12 @@ class FeatureEngineer:
                         f"SELECT count(*) FROM {self._quote(table)}"
                     ).fetchone()[0]
                     replacements.append(
-                        (table, self._stage(connection, select_sql, expected_rows=rows,
-                                            allow_empty=True))
+                        (
+                            table,
+                            self._stage(
+                                connection, select_sql, expected_rows=rows, allow_empty=True
+                            ),
+                        )
                     )
                 self._swap(connection, replacements)
                 connection.execute("COMMIT")
@@ -886,10 +889,7 @@ class FeatureEngineer:
             )
             return f"SELECT * REPLACE ({replaced}) FROM {table_sql}"
 
-        pairs = [
-            (source, destinations[targets.index(source)])
-            for source in present
-        ]
+        pairs = [(source, destinations[targets.index(source)]) for source in present]
         for _, destination in pairs:
             self._quote(destination)
         clashes = sorted(
@@ -914,8 +914,7 @@ class FeatureEngineer:
             return f"SELECT {base} RENAME ({renames}) FROM {table_sql}"
 
         copies = ", ".join(
-            f"{self._quote(source)} AS {self._quote(destination)}"
-            for source, destination in pairs
+            f"{self._quote(source)} AS {self._quote(destination)}" for source, destination in pairs
         )
         return f"SELECT {base}, {copies} FROM {table_sql}"
 
@@ -1673,6 +1672,41 @@ class FeatureEngineer:
             partial.unlink(missing_ok=True)
             Path(f"{partial}.wal").unlink(missing_ok=True)
 
+    def _clone_database(self, source: Path, destination: Path, *, overwrite: bool) -> None:
+        """Write a fresh database holding what ``source`` holds.
+
+        A file copy carries the source's free space with it. A chain that
+        rebuilds a table — stage it, drop the original, rename — leaves the old
+        blocks behind, and DuckDB reuses them rather than shrinking the file, so
+        a copied export can be twice the size of the data in it. Rewriting
+        through ``COPY FROM DATABASE`` lays the data out fresh instead, and it
+        reads the source read-only, so nothing here can disturb the working
+        database or be blocked by something else reading it.
+        """
+
+        if destination.exists() and not overwrite:
+            raise FeatureEngineeringError(
+                f"database destination exists: {destination}; pass overwrite=True"
+            )
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        partial = destination.with_suffix(destination.suffix + ".partial")
+        _cleanup_database_paths({partial}, strict=True)
+        connection = duckdb.connect()
+        try:
+            self._apply_settings(connection)
+            connection.execute(f"ATTACH '{self._sql_string(source)}' AS clone_src (READ_ONLY)")
+            connection.execute(f"ATTACH '{self._sql_string(partial)}' AS clone_dst")
+            connection.execute("COPY FROM DATABASE clone_src TO clone_dst")
+            connection.execute("DETACH clone_dst")
+            connection.execute("DETACH clone_src")
+        finally:
+            connection.close()
+        try:
+            os.replace(partial, destination)
+            Path(f"{destination}.wal").unlink(missing_ok=True)
+        finally:
+            _cleanup_database_paths({partial}, strict=False)
+
     def _stage(
         self,
         connection: duckdb.DuckDBPyConnection,
@@ -1702,9 +1736,7 @@ class FeatureEngineer:
     ) -> None:
         for table, staging in replacements:
             self._drop_relation(connection, table)
-            connection.execute(
-                f"ALTER TABLE {self._quote(staging)} RENAME TO {self._quote(table)}"
-            )
+            connection.execute(f"ALTER TABLE {self._quote(staging)} RENAME TO {self._quote(table)}")
 
     def _replace_destination(
         self,
@@ -1833,9 +1865,9 @@ class FeatureEngineer:
                 empty = [
                     table
                     for table in tables
-                    if connection.execute(
-                        f"SELECT count(*) FROM {self._quote(table)}"
-                    ).fetchone()[0]
+                    if connection.execute(f"SELECT count(*) FROM {self._quote(table)}").fetchone()[
+                        0
+                    ]
                     == 0
                 ]
                 if empty:
@@ -1916,8 +1948,7 @@ class FeatureEngineer:
         table: str,
     ) -> dict[str, str]:
         return {
-            row[0]: row[1]
-            for row in connection.execute(f"DESCRIBE {cls._quote(table)}").fetchall()
+            row[0]: row[1] for row in connection.execute(f"DESCRIBE {cls._quote(table)}").fetchall()
         }
 
     @staticmethod
