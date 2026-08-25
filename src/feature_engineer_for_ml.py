@@ -1,49 +1,52 @@
-"""KKBox ML feature engineering for the second study: corrected, then extended.
+"""KKBox ML feature engineering for the second study, from the February cohort cut.
 
-One chain, one file, two databases. The first study ran logistic regression on
-the pipeline preserved verbatim in ``feature_engineer_for_ml.legacy.py``. The
-second study keeps the problem in machine learning but widens the model family
-(random forests and friends), which forces three changes the legacy code could
-survive but a tree ensemble cannot.
+One chain, one file, two databases. Input is
+``data/kaggle-cohort.cutoff-0228.kkbox.duckdb`` — the competition's February
+cutoff, built by ``src/main.py``: integer ids, DATE columns, gender decoded to
+0/1/2, transactions and listening logs stopped at 2017-02-28, and the March
+label folded in as ``members.churn``. Everything this file used to redo from the
+raw database — snapshot merging, id mapping, date decoding, the cutoff itself —
+now happens once in main.py, so what remains here is exactly the feature
+pipeline, in four stages:
 
-**The anchor was leaking the label.** The legacy pipeline searched the whole
-history for a transaction whose ``membership_expire_date`` falls in March 2017
-and anchored the member there. But March transactions are exactly what
-``WSDMChurnLabeller.scala`` uses to *decide* the label: it splits on
-``transaction_date`` at the end of February, derives the membership expiry from
-the history side only, and reads churn off the future side. Anchoring on a March
-transaction therefore reads part of the answer:
+    cohort                         keep the members the March snapshot labels
+    feature validation             observed values inside their plausible ranges
+    feature engineering            sequences, the anchor, the 34 formulas
+    engineered feature validation  derived values inside their plausible ranges
 
-    anchor is a March transaction   25,088 members   churn 41.22%
-    anchor is February or earlier   652,815 members   churn  2.84%
+The stage split is the point. Every value check on an observed column runs
+before anything is derived; every check on a derived column runs after; and both
+run on data the cutoff has already truncated, so no member can be excluded for
+an anomaly the label side of the cutoff would have shown us. The first study
+filtered the full ledger — March included — which quietly used label-side
+information to decide who stays in the cohort.
 
-Measured against a faithful reimplementation of the labeller, the legacy anchor
-disagreed with the label's reference expiry for 12.4% of members, and 10.6% of
-the cohort were not March-cohort members at all. Logistic regression absorbs
-that only partially; a forest splits on it directly and reports a score that
-will not survive contact with anything real.
+The anchor keeps the labeller's own definition. ``WSDMChurnLabeller.scala``
+derives each member's membership expiry from transactions on or before the
+cutoff and reads churn off what follows; ``ANCHOR_FROM_HISTORY`` pins the member
+to that same transaction, and ``CUTOFF_CONTRACT`` fails the build if any
+transaction a feature reads sits past the cutoff. (The legacy pipeline instead
+searched the whole history for a March-expiring transaction; for the 3.7% of
+members whose anchor turned out to be a March transaction the churn rate was
+41.22% against 2.84% for the rest — the anchor was reading the answer.)
 
-This file replaces the anchor with the labeller's own definition (see
-``ANCHOR_FROM_HISTORY``) and drops members whose resulting expiry is outside
-March.
-
-**The cohort was narrower than the competition's.** train_v2 and
-sample_submission_zero name the same 970,960 members — the first round's test
-set handed back with its labels revealed — and that is the March cohort. The
-first study kept only the part of it whose February label was 0, which reads as
-a clean "was subscribed, then lapsed" story but discards the two groups a churn
-model most needs: 16,321 members who had already lapsed in February and
-re-subscribed, of whom 67.72% lapse again, and 89,259 whose membership had no
-February expiry at all. The cohort is now everyone the March snapshot labels
-(see ``FILTER_TO_MARCH_COHORT``); ``train.is_churn_v1`` survives so the narrower
-one can be reimposed when the two studies are compared.
+``train`` carries the two labels side by side — ``is_churn_v1`` from the
+January cutoff, ``is_churn_v2`` from the February one — pulled from the retyped
+database's ``churn`` table, read-only. is_churn_v1 is NOT a feature and must
+never become one: it is settled by renewals during March, the same future the
+label is read from. It survives only so the first study's narrower cohort
+(``WHERE is_churn_v1 = 0``) can be reimposed when the two studies are compared.
 
 The quality filters, the sequence arithmetic and the 34 feature formulas are the
-legacy code untouched.
+legacy code untouched. One consequence of the cutoff is new: the listening logs
+now stop at 2017-02-28, so the expiry-aligned windows (week_1..week_4, log_acc,
+max_ratio) are censored for members whose expiry falls late in March. That is
+the honest version of those features — the first study filled the windows with
+logs the cutoff could never have seen.
 
-The chain works throughout on ``kkbox-for-ml.build.duckdb``, a disposable copy of
-the canonical raw database that deletes itself when the chain closes, and copies
-a database out at each point worth keeping. Outputs, in chain order:
+The chain works throughout on ``kkbox-for-ml.build.duckdb``, a disposable copy
+of the cohort database that deletes itself when the chain closes, and writes a
+database out at each point worth keeping. Outputs, in chain order:
 
     data/work/kkbox-for-ml.duckdb            corrected, legacy's 34-column schema
     data/processed/ml_features_v2.parquet
@@ -51,28 +54,19 @@ a database out at each point worth keeping. Outputs, in chain order:
     data/work/kkbox-for-ml.extended.duckdb   the above plus 12 restored columns
     data/processed/ml_features_v2_extended.parquet
 
-The extension is the second forced change. The first study reduced the raw data
-to 34 heuristically chosen features because logistic regression needed linear,
-scaled, complete inputs. A forest does not: it handles categories, missing-value
-flags and monotone-but-nonlinear effects directly, so columns the first study
-had to drop come back. See ``EXTENDED_FEATURES``.
+The extension restores the columns the first study's logistic regression could
+not take — categories, missing-value flags, unscaled amounts — because the
+second study's tree ensembles can. See ``EXTENDED_FEATURES``.
 
-Stages: ingest, merge, filters, sequences, anchor, features, export.
 Normalisation, unchanged: secs -> hours (/3600), days -> months (/30).
 
-Table names differ from the legacy file, which carried a ``_merge`` suffix from
-the days when a merged table sat beside its sources. Nothing sits beside them
-here — every source is dropped once consumed — so the four working tables are
-just ``members``, ``train``, ``transactions`` and ``user_logs``.
+The cohort database names the integer id ``msno``, because there the original
+hash sits one join away in ``msno_map``. The legacy feature schema calls it
+``user_id``, and the 34-column output has to stay schema-compatible with the
+first study's, so the column is renamed once, up front, and every formula below
+reads exactly as it did.
 
-``train`` also changes shape. The legacy code let the March snapshot overwrite
-the February one and kept both raw snapshots around, because the cohort filter
-had to join them by the original string msno that the merged tables give up when
-they take integer ids. Keeping one column per snapshot —
-``is_churn_v1``, ``is_churn_v2`` — answers that need inside the table itself:
-the filter becomes a WHERE, both raw snapshots can go, and the two questions
-(did they lapse after a February expiry, after a March one) stop being conflated
-in a single ``is_churn``.
+``src/main.py`` must have been run first — it builds both input databases.
 
 Run it directly; it takes no arguments.
 
@@ -85,10 +79,14 @@ from kkbox import FeatureEngineer
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = PROJECT_ROOT / "data"
-RAW_DB = DATA_DIR / "raw" / "kkbox.duckdb"
+# The February cutoff's cohort database, and the retyped database it was cut
+# from — the latter attached read-only in exactly one step, to fetch the January
+# label the cohort database deliberately does not carry.
+COHORT_DB = DATA_DIR / "kaggle-cohort.cutoff-0228.kkbox.duckdb"
+RETYPED_DB = DATA_DIR / "retyped.kkbox.duckdb"
 WORK_DIR = DATA_DIR / "work"
-# The chain works on a disposable copy of the canonical raw database and copies
-# a database out at each of the two points worth keeping. The build copy deletes
+# The chain works on a disposable copy of the cohort database and copies a
+# database out at each of the two points worth keeping. The build copy deletes
 # itself when the chain closes, so neither output is ever the live working file
 # and neither is named for a state it has not reached yet.
 BUILD_DB = WORK_DIR / "kkbox-for-ml.build.duckdb"
@@ -102,8 +100,8 @@ THREADS = 8
 MEMORY_LIMIT = "6GB"
 
 # The four tables every user-level filter has to keep in step with each other.
-MERGE_TABLES = ("train", "transactions", "user_logs", "members")
-SEQ_TABLES = (*MERGE_TABLES, "transactions_seq")
+COHORT_TABLES = ("train", "transactions", "user_logs", "members")
+SEQ_TABLES = (*COHORT_TABLES, "transactions_seq")
 
 # Window functions must not depend on DuckDB's physical scan order. Rows that
 # still tie on every field below are exact transaction duplicates, so swapping
@@ -114,17 +112,22 @@ TRANSACTION_ORDER_BY = (
 )
 
 # Sequence construction: a gap wider than this many days after the previous
-# expiry starts a new subscription run, and the transaction-level churn flag is
-# undecidable past the end of the data.
+# expiry starts a new subscription run.
 GAP_DAYS = 30
-DATA_END_DATE = "2017-03-31"
 
 # The label's own split, from WSDMChurnLabeller.scala. Transactions on or before
 # HISTORY_CUTOFF decide *when* the membership expires; everything after decides
-# *whether* the member came back. Nothing after the cutoff may reach a feature.
+# *whether* the member came back. The cohort database already ends there — the
+# constant survives so the anchor and the contract state the boundary they
+# depend on, and so a wrong input database fails loudly instead of leaking.
 HISTORY_CUTOFF = "2017-02-28"
 TARGET_MONTH_START = "2017-03-01"
 TARGET_MONTH_END = "2017-03-31"
+
+# The ledger stops at the cutoff, so the transaction-level churn flag is
+# undecidable for any expiry within GAP_DAYS of it. The legacy value was the
+# full data's end; here the data ends where the history does.
+DATA_END_DATE = HISTORY_CUTOFF
 
 # WSDMChurnLabeller sorts a member's transactions ascending and takes the last.
 # Its comparator is: transaction_date ascending; then the plan signature
@@ -168,123 +171,27 @@ def exclude_users_sql(subquery: str, tables=SEQ_TABLES, *, temp_table: str) -> s
     return "\n".join(statements)
 
 
-# ============================================================================
-# Ingest + merge tables
-# ============================================================================
-# The working database is already a copy of the canonical raw one, so the raw
-# tables are local: give the v1 snapshots a suffix so the merged tables can take
-# the plain names, build the merged tables, and drop every source once consumed.
-# Nothing raw survives this step.
-INGEST_AND_MERGE = """
--- the raw v1 snapshots take a _v1 suffix so the merged tables can hold the
--- plain names; train_v2 and user_logs_v2 already carry theirs
-ALTER TABLE train RENAME TO train_v1;
-ALTER TABLE transactions RENAME TO transactions_v1;
-ALTER TABLE user_logs RENAME TO user_logs_v1;
+def reading_retyped(body: str) -> str:
+    """Wrap a statement so it reads the retyped database read-only.
 
--- members: members_v3 adopted as-is
-CREATE OR REPLACE TABLE members AS SELECT * FROM members_v3;
+    The body is terminated if it is not already: a guard clause that ends on
+    ``HAVING count(*) > 0`` would otherwise swallow the DETACH that follows it.
+    """
 
--- train: the two snapshots are two different questions about the same member —
--- did they lapse after a February expiry, and after a March one — so they get a
--- column each rather than one overwriting the other. A member present in only
--- one snapshot keeps NULL in the other, which is what lets the cohort filter
--- below be a plain WHERE instead of a join between the two snapshots.
-CREATE OR REPLACE TABLE train AS
-SELECT
-    COALESCE(v1.msno, v2.msno) AS msno,
-    v1.is_churn AS is_churn_v1,
-    v2.is_churn AS is_churn_v2
-FROM train_v1 v1
-FULL OUTER JOIN train_v2 v2 ON v1.msno = v2.msno;
+    statement = body.strip()
+    if not statement.endswith(";"):
+        statement += ";"
+    return f"ATTACH '{RETYPED_DB}' AS retyped_src (READ_ONLY);\n{statement}\nDETACH retyped_src;"
 
--- transactions, user_logs: plain concatenation of both snapshots
-CREATE OR REPLACE TABLE transactions AS
-SELECT * FROM transactions_v1
-UNION ALL
-SELECT * FROM transactions_v2;
-
-CREATE OR REPLACE TABLE user_logs AS
-SELECT * FROM user_logs_v1
-UNION ALL
-SELECT * FROM user_logs_v2;
-
--- every source is consumed; the submission templates never were
-DROP TABLE train_v1;
-DROP TABLE train_v2;
-DROP TABLE members_v3;
-DROP TABLE transactions_v1;
-DROP TABLE transactions_v2;
-DROP TABLE user_logs_v1;
-DROP TABLE user_logs_v2;
-DROP TABLE IF EXISTS sample_submission_zero;
-DROP TABLE IF EXISTS sample_submission_v2;
-"""
 
 # ============================================================================
-# user_id domain
+# Cohort
 # ============================================================================
-# Built from the full unfiltered union so the id domain stays stable: filtering
-# first would silently renumber the retained cohort and break comparison against
-# the published research artifacts. The mapped integer keeps the column name
-# ``msno`` until rename_msno_to_user_id, exactly as the legacy code left it.
-_ID_UNION = " UNION ".join(f"SELECT DISTINCT msno FROM {table}" for table in MERGE_TABLES)
-_ID_REMAP = "\n".join(
-    f"""
-CREATE OR REPLACE TABLE {table}_temp AS
-SELECT m.user_id AS msno, t.* EXCLUDE (msno)
-FROM {table} t JOIN user_id_map m USING (msno);
-DROP TABLE {table};
-ALTER TABLE {table}_temp RENAME TO {table};
-"""
-    for table in MERGE_TABLES
-)
-CREATE_USER_ID_MAP = f"""
-CREATE OR REPLACE TABLE user_id_map AS
-SELECT
-    msno,
-    (row_number() OVER (ORDER BY msno)) - 1 AS user_id
-FROM ({_ID_UNION}) t
-WHERE msno IS NOT NULL AND msno <> '';
-{_ID_REMAP}
-"""
-
-# ============================================================================
-# Common users across all four tables
-# ============================================================================
-_COMMON = " INTERSECT ".join(f"SELECT DISTINCT msno FROM {table}" for table in MERGE_TABLES)
-_COMMON_FILTER = "\n".join(
-    f"""
-CREATE OR REPLACE TABLE {table}_kept AS
-SELECT t.* FROM {table} t WHERE t.msno IN (SELECT msno FROM _common_msno_temp);
-DROP TABLE {table};
-ALTER TABLE {table}_kept RENAME TO {table};
-"""
-    for table in MERGE_TABLES
-)
-FILTER_COMMON_USERS = f"""
-CREATE OR REPLACE TABLE _common_msno_temp AS {_COMMON};
-{_COMMON_FILTER}
-DROP TABLE IF EXISTS _common_msno_temp;
-"""
-
-# ============================================================================
-# March cohort
-# ============================================================================
-# The cohort is everyone the March snapshot labels, which is what the
-# competition means by the March cohort: train_v2 and sample_submission_zero
-# name the same 970,960 members, the second study's test set handed back with
-# its labels revealed.
-#
-# The first study narrowed that further, keeping only members whose February
-# label was 0 — still subscribed going in, so the March question is about a
-# lapse rather than a re-subscription. That is a defensible research choice but
-# it is not the competition's, and it drops the two groups a churn model most
-# needs to see: 16,321 members who had already lapsed in February and came back
-# (67.72% of them lapse again), and 89,259 whose membership simply had no
-# February expiry. Both are ordinary March-cohort members. The restriction is
-# gone; is_churn_v1 survives in `train` so it can be reimposed for comparison.
-_LABELLED_FILTER = "\n".join(
+# The cohort is everyone the March snapshot labels — what the competition means
+# by the March cohort. The cohort database carries the whole id domain with the
+# label NULL outside the cohort, so the cut is a WHERE on members.churn applied
+# to every table at once.
+_COHORT_FILTER = "\n".join(
     f"""
 CREATE OR REPLACE TABLE {table}_labelled AS
 SELECT target.* FROM {table} AS target
@@ -292,64 +199,93 @@ JOIN _march_cohort_members AS cohort ON target.msno = cohort.msno;
 DROP TABLE {table};
 ALTER TABLE {table}_labelled RENAME TO {table};
 """
-    for table in MERGE_TABLES
+    for table in ("members", "transactions", "user_logs")
 )
 FILTER_TO_MARCH_COHORT = f"""
 CREATE OR REPLACE TABLE _march_cohort_members AS
 SELECT msno
-FROM train
-WHERE is_churn_v2 IN (0, 1);
-{_LABELLED_FILTER}
+FROM members
+WHERE churn IN (0, 1);
+{_COHORT_FILTER}
 DROP TABLE IF EXISTS _march_cohort_members;
 """
 
-# ============================================================================
-# Gender, dates, column rename
-# ============================================================================
-NORMALISE_GENDER = """
-CREATE OR REPLACE TABLE members_temp AS
+# The two labels side by side, one column per cutoff, from the retyped
+# database's churn table. is_churn_v2 duplicates members.churn on purpose: the
+# contract below cross-checks the two databases against each other, and the
+# first study's narrower cohort is reimposed with WHERE is_churn_v1 = 0.
+BUILD_TRAIN = reading_retyped("""
+CREATE OR REPLACE TABLE train AS
 SELECT
-    CASE
-        WHEN gender IS NULL THEN -1
-        WHEN gender = 'male' THEN 0
-        WHEN gender = 'female' THEN 1
-        ELSE -1
-    END AS gender,
-    * EXCLUDE (gender)
-FROM members;
-DROP TABLE members;
-ALTER TABLE members_temp RENAME TO members;
+    m.msno,
+    c.cutoff_0131 AS is_churn_v1,
+    c.cutoff_0228 AS is_churn_v2
+FROM members m
+JOIN retyped_src.churn c USING (msno);
+""")
+
+# Both databases come out of one build of src/main.py; if the ones on disk do
+# not, the labels can silently disagree, and everything downstream is junk.
+TRAIN_LABEL_CONTRACT = """
+WITH violations AS (
+    SELECT 'members.churn disagrees with the retyped v2 label in '
+           || count(*)::VARCHAR || ' members' AS violation
+    FROM members m
+    JOIN train t USING (msno)
+    WHERE m.churn IS DISTINCT FROM t.is_churn_v2
+    HAVING count(*) > 0
+
+    UNION ALL
+    SELECT 'train misses ' || count(*)::VARCHAR || ' cohort members'
+    FROM members m
+    LEFT JOIN train t USING (msno)
+    WHERE t.msno IS NULL
+    HAVING count(*) > 0
+)
+SELECT error('train label contract failed: ' || string_agg(violation, '; '))
+FROM violations
+HAVING count(*) > 0
 """
 
-# The legacy converter walked every column whose name matched a date pattern and
-# whose values were 8-digit integers. On this schema that resolves to exactly
-# these four columns.
-_DATE_COLUMNS = (
-    ("members", "registration_init_time"),
-    ("transactions", "transaction_date"),
-    ("transactions", "membership_expire_date"),
-    ("user_logs", "date"),
+# The label column takes the name every formula below knows it by, and the
+# integer id takes the legacy schema's name so the 34-column output stays
+# schema-compatible with the first study's.
+RENAME_TO_LEGACY_SCHEMA = "ALTER TABLE members RENAME COLUMN churn TO is_churn;\n" + "\n".join(
+    f"ALTER TABLE {table} RENAME COLUMN msno TO user_id;" for table in COHORT_TABLES
 )
-CONVERT_DATES = "\n".join(
+
+# ============================================================================
+# Feature validation — observed values inside their plausible ranges
+# ============================================================================
+# A member the features cannot describe leaves before anything is derived.
+# Everything here reads only columns the cohort database delivered; every check
+# on a *derived* column waits until after the engineering stage.
+_COMMON = " INTERSECT ".join(f"SELECT DISTINCT user_id FROM {table}" for table in COHORT_TABLES)
+_COMMON_FILTER = "\n".join(
     f"""
-ALTER TABLE {table}
-ALTER COLUMN {column}
-SET DATA TYPE DATE
-USING CASE
-    WHEN {column} IS NULL OR {column} = 0 THEN NULL
-    ELSE STRPTIME(CAST({column} AS VARCHAR), '%Y%m%d')::DATE
-END;
+CREATE OR REPLACE TABLE {table}_kept AS
+SELECT t.* FROM {table} t WHERE t.user_id IN (SELECT user_id FROM _common_user_temp);
+DROP TABLE {table};
+ALTER TABLE {table}_kept RENAME TO {table};
 """
-    for table, column in _DATE_COLUMNS
+    for table in COHORT_TABLES
+)
+FILTER_COMMON_USERS = f"""
+CREATE OR REPLACE TABLE _common_user_temp AS {_COMMON};
+{_COMMON_FILTER}
+DROP TABLE IF EXISTS _common_user_temp;
+"""
+
+# The cohort database carries a members row for every msno, attributes NULL when
+# members_v3 never described them. registration_dur is undefined without a
+# registration date, and the first study's cohort — built from members_v3 alone
+# — never contained these members, so they leave here too.
+EXCLUDE_UNDESCRIBED_MEMBERS = exclude_users_sql(
+    "SELECT user_id FROM members WHERE registration_init_time IS NULL",
+    COHORT_TABLES,
+    temp_table="_undescribed_members_temp",
 )
 
-RENAME_TO_USER_ID = "\n".join(
-    f"ALTER TABLE {table} RENAME COLUMN msno TO user_id;" for table in MERGE_TABLES
-)
-
-# ============================================================================
-# Filters
-# ============================================================================
 # Two or more non-cancel transactions on one day means the day's subscription
 # state is ambiguous, so the member is unusable.
 EXCLUDE_DUPLICATE_TRANSACTIONS = exclude_users_sql(
@@ -365,7 +301,7 @@ user_date_counts AS (
 )
 SELECT DISTINCT user_id FROM user_date_counts
 """,
-    MERGE_TABLES,
+    COHORT_TABLES,
     temp_table="_duplicate_txn_users_temp",
 )
 
@@ -387,7 +323,7 @@ ALTER TABLE user_logs_temp RENAME TO user_logs;
 
 EXCLUDE_NULL_TOTAL_SECS = exclude_users_sql(
     "SELECT DISTINCT user_id FROM user_logs WHERE total_secs IS NULL",
-    MERGE_TABLES,
+    COHORT_TABLES,
     temp_table="_null_total_secs_users_temp",
 )
 
@@ -398,12 +334,12 @@ FROM transactions
 WHERE YEAR(membership_expire_date) < 2015
    OR YEAR(membership_expire_date) > 2017
 """,
-    MERGE_TABLES,
+    COHORT_TABLES,
     temp_table="_out_of_range_expire_users_temp",
 )
 
 # ============================================================================
-# Sequences
+# Feature engineering — sequences
 # ============================================================================
 CREATE_TRANSACTIONS_SEQ = f"""
 CREATE OR REPLACE TABLE transactions_seq AS
@@ -570,6 +506,97 @@ ORDER BY user_id, {TRANSACTION_ORDER_BY};
 DROP TABLE IF EXISTS transactions_seq_temp;
 """
 
+ADD_PLAN_DAYS_DIFF = """
+ALTER TABLE transactions_seq ADD COLUMN plan_days_diff BIGINT;
+UPDATE transactions_seq SET plan_days_diff = payment_plan_days - actual_plan_days;
+"""
+
+# ============================================================================
+# Feature engineering — anchor
+# ============================================================================
+# WSDMChurnLabeller.scala decides a member's membership expiry from the history
+# side of the cutoff alone, then reads churn off the future side. The member is
+# pinned to the last history transaction under the labeller's own ordering, and
+# its expiry is taken as-is. No max-per-sequence, no cancel fix-up: a cancel
+# that lands last simply carries its own shortened expiry, exactly as the Scala
+# does. The WHERE is redundant against a correctly cut cohort database and
+# fatal against anything else — which is the point.
+ANCHOR_FROM_HISTORY = f"""
+ALTER TABLE members ADD COLUMN last_expire_date DATE;
+ALTER TABLE members ADD COLUMN last_seq_id BIGINT;
+ALTER TABLE members ADD COLUMN p_tx_id BIGINT;
+ALTER TABLE members ADD COLUMN pp_tx_id BIGINT;
+
+CREATE OR REPLACE TABLE _anchor_temp AS
+WITH history AS (
+    SELECT
+        user_id,
+        transaction_date,
+        membership_expire_date,
+        is_cancel,
+        sequence_group_id,
+        sequence_id,
+        {LABELLER_PLAN_SIG} AS plan_sig
+    FROM transactions_seq
+    WHERE transaction_date <= DATE '{HISTORY_CUTOFF}'
+),
+ranked AS (
+    SELECT
+        *,
+        ROW_NUMBER() OVER (
+            PARTITION BY user_id
+            ORDER BY {LABELLER_ORDER_REVERSED}
+        ) AS rn
+    FROM history
+),
+anchor AS (
+    SELECT
+        user_id,
+        membership_expire_date AS last_expire_date,
+        sequence_group_id AS last_seq_id,
+        sequence_id AS p_tx_id
+    FROM ranked
+    WHERE rn = 1
+),
+prev_txn AS (
+    -- 직전 트랜잭션 (같은 sequence_group 내에서 sequence_id - 1)
+    SELECT a.user_id, t.sequence_id AS pp_tx_id
+    FROM anchor a
+    JOIN transactions_seq t
+        ON a.user_id = t.user_id
+        AND a.last_seq_id = t.sequence_group_id
+        AND a.p_tx_id - 1 = t.sequence_id
+    WHERE a.p_tx_id > 0
+)
+SELECT a.user_id, a.last_expire_date, a.last_seq_id, a.p_tx_id, p.pp_tx_id
+FROM anchor a
+LEFT JOIN prev_txn p ON a.user_id = p.user_id;
+
+UPDATE members m
+SET
+    last_expire_date = a.last_expire_date,
+    last_seq_id = a.last_seq_id,
+    p_tx_id = a.p_tx_id,
+    pp_tx_id = a.pp_tx_id
+FROM _anchor_temp a
+WHERE m.user_id = a.user_id;
+
+DROP TABLE IF EXISTS _anchor_temp;
+"""
+
+ADD_TOTAL_HOURS = """
+ALTER TABLE user_logs ADD COLUMN total_hours DOUBLE;
+UPDATE user_logs SET total_hours = total_secs * 1.0 / 3600;
+"""
+
+# ============================================================================
+# Engineered feature validation — derived values inside their plausible ranges
+# ============================================================================
+# Every filter here reads a column the engineering stage produced. Excluding a
+# member is commutative across these — each one only looks inside its own
+# member's rows — so running them as one block after all derivation changes
+# nothing against the legacy interleaving.
+#
 # Bounds are pipeline.py's, not the legacy defaults: a non-cancel transaction
 # may extend the membership by 1..410 days, and a cancel may only shorten it.
 EXCLUDE_OUT_OF_RANGE_PLAN_DAYS = exclude_users_sql(
@@ -584,11 +611,6 @@ WHERE
     SEQ_TABLES,
     temp_table="_out_of_range_actual_plan_users_temp",
 )
-
-ADD_PLAN_DAYS_DIFF = """
-ALTER TABLE transactions_seq ADD COLUMN plan_days_diff BIGINT;
-UPDATE transactions_seq SET plan_days_diff = payment_plan_days - actual_plan_days;
-"""
 
 # A cancel that pushes the expiry back before the previous transaction — or
 # before the one two steps back — cannot be reconciled with the ledger.
@@ -658,87 +680,10 @@ WHERE is_cancel = 1 AND prev_is_cancel = 1
     temp_table="_consecutive_cancel_users_temp",
 )
 
-# ============================================================================
-# Anchor — replaces the legacy March-expiry search
-# ============================================================================
-# WSDMChurnLabeller.scala decides a member's membership expiry from the history
-# side of the cutoff alone, then reads churn off the future side. Reproducing
-# that here is the whole point of this file: the legacy version searched the
-# full history for a March-expiring transaction, which let a March transaction —
-# label evidence — become the anchor for 3.7% of members, whose churn rate was
-# 41.22% against 2.84% for the rest.
-#
-# The member is pinned to the last history transaction under the labeller's own
-# ordering, and its expiry is taken as-is. No max-per-sequence, no cancel
-# fix-up: a cancel that lands last simply carries its own shortened expiry,
-# exactly as the Scala does.
-ANCHOR_FROM_HISTORY = f"""
-ALTER TABLE members ADD COLUMN last_expire_date DATE;
-ALTER TABLE members ADD COLUMN last_seq_id BIGINT;
-ALTER TABLE members ADD COLUMN p_tx_id BIGINT;
-ALTER TABLE members ADD COLUMN pp_tx_id BIGINT;
-
-CREATE OR REPLACE TABLE _anchor_temp AS
-WITH history AS (
-    SELECT
-        user_id,
-        transaction_date,
-        membership_expire_date,
-        is_cancel,
-        sequence_group_id,
-        sequence_id,
-        {LABELLER_PLAN_SIG} AS plan_sig
-    FROM transactions_seq
-    WHERE transaction_date <= DATE '{HISTORY_CUTOFF}'
-),
-ranked AS (
-    SELECT
-        *,
-        ROW_NUMBER() OVER (
-            PARTITION BY user_id
-            ORDER BY {LABELLER_ORDER_REVERSED}
-        ) AS rn
-    FROM history
-),
-anchor AS (
-    SELECT
-        user_id,
-        membership_expire_date AS last_expire_date,
-        sequence_group_id AS last_seq_id,
-        sequence_id AS p_tx_id
-    FROM ranked
-    WHERE rn = 1
-),
-prev_txn AS (
-    -- 직전 트랜잭션 (같은 sequence_group 내에서 sequence_id - 1)
-    SELECT a.user_id, t.sequence_id AS pp_tx_id
-    FROM anchor a
-    JOIN transactions_seq t
-        ON a.user_id = t.user_id
-        AND a.last_seq_id = t.sequence_group_id
-        AND a.p_tx_id - 1 = t.sequence_id
-    WHERE a.p_tx_id > 0
-)
-SELECT a.user_id, a.last_expire_date, a.last_seq_id, a.p_tx_id, p.pp_tx_id
-FROM anchor a
-LEFT JOIN prev_txn p ON a.user_id = p.user_id;
-
-UPDATE members m
-SET
-    last_expire_date = a.last_expire_date,
-    last_seq_id = a.last_seq_id,
-    p_tx_id = a.p_tx_id,
-    pp_tx_id = a.pp_tx_id
-FROM _anchor_temp a
-WHERE m.user_id = a.user_id;
-
-DROP TABLE IF EXISTS _anchor_temp;
-"""
-
-# The cohort is now what the labeller says it is: the expiry implied by history
-# has to land inside the target month. A member with no history transaction, or
-# whose membership already ran into April by the cutoff, belongs to another
-# month's cohort and leaves here.
+# The last derived value under check is the anchor itself: the expiry implied by
+# history has to land inside the target month. A member with no history
+# transaction, or whose membership already ran into April by the cutoff, belongs
+# to another month's cohort and leaves here.
 EXCLUDE_OUTSIDE_TARGET_MONTH = exclude_users_sql(
     f"""
 SELECT DISTINCT user_id
@@ -754,8 +699,8 @@ WHERE last_expire_date IS NULL
 # The guard that keeps this file honest. Both transactions every payment feature
 # reads — the anchor and the one before it — must sit on the history side, and
 # every anchor expiry must land in the target month. If a future edit
-# reintroduces the legacy search, this step fails rather than quietly shipping a
-# leaking feature table.
+# reintroduces the legacy search, or a wrongly cut database is fed in, this
+# step fails rather than quietly shipping a leaking feature table.
 CUTOFF_CONTRACT = f"""
 WITH violations AS (
     SELECT 'anchor transaction after the cutoff in ' || count(*)::VARCHAR
@@ -788,27 +733,6 @@ WITH violations AS (
 SELECT error('cutoff contract failed: ' || string_agg(violation, '; '))
 FROM violations
 HAVING count(*) > 0
-"""
-
-# The label is the March cohort's, so it comes from the v2 snapshot by name
-# rather than from a column that silently resolved to it.
-#
-# is_churn_v1 is NOT a feature and must never become one. February's label is
-# settled by whether the member renewed during March, which is on the far side
-# of HISTORY_CUTOFF — it is the same future the March label is read from. It
-# stays in `train` only so the first study's narrower cohort can be reimposed
-# (WHERE is_churn_v1 = 0) when the two studies are compared.
-ADD_IS_CHURN_TO_MEMBERS = """
-ALTER TABLE members ADD COLUMN is_churn BIGINT;
-UPDATE members m
-SET is_churn = t.is_churn_v2
-FROM train t
-WHERE m.user_id = t.user_id;
-"""
-
-ADD_TOTAL_HOURS = """
-ALTER TABLE user_logs ADD COLUMN total_hours DOUBLE;
-UPDATE user_logs SET total_hours = total_secs * 1.0 / 3600;
 """
 
 
@@ -1461,13 +1385,16 @@ def value_contract_sql(
 #   registered_via       registration channel; churn 2.67%..10.98% across codes
 #   city                 city code; churn 3.19%..6.35%
 #   bd / bd_missing      age, 59% of it unusable; 15-24y 8.59% vs 45-59y 3.73%
-#   gender / gender_missing   -1 is our own code for absent, not a KKBox value
+#   gender / gender_missing   2 is the retyped "not recorded male/female" bucket
 #   plan_list_price      list price of the anchored plan; a 0 price churns 71.5%
 #   is_free_plan         that 0-price case as its own flag
 #   actual_amount_paid   what was actually charged
 #   discount_amount      list price minus charged
 #   sequence_group_count subscription runs so far; 1 run 4.02% -> 5 runs 15.09%
 #   total_tx_count       transactions so far, across every run
+#
+# (The churn rates above were measured on the raw-based build; they are context,
+# not contracts.)
 #
 # Deliberately absent: plan_days_diff and the before_*_term columns. They
 # separate churn strongly (>30 days difference churns 55%) but are defined off
@@ -1512,7 +1439,9 @@ SELECT
     m.city,
     m.registered_via,
     m.gender,
-    CASE WHEN m.gender = -1 THEN 1 ELSE 0 END AS gender_missing,
+    -- the retyped encoding is 0 male / 1 female / 2 else; 2 covers both a
+    -- recorded NULL and a member no gender was ever recorded for
+    CASE WHEN m.gender = 2 THEN 1 ELSE 0 END AS gender_missing,
     -- bd carries values from -7168 to 2016; anything outside a plausible age
     -- becomes 0 and raises its flag rather than dragging a split point with it
     CASE WHEN m.bd BETWEEN 1 AND 100 THEN m.bd ELSE 0 END AS bd,
@@ -1553,11 +1482,12 @@ EXTENDED_ONLY_COLUMNS = (
 )
 EXPECTED_EXTENDED_COLUMNS = EXPECTED_ML_FEATURE_COLUMNS + EXTENDED_ONLY_COLUMNS
 EXTENDED_BINARY_COLUMNS = BINARY_FEATURE_COLUMNS + ("gender_missing", "bd_missing", "is_free_plan")
-# gender is -1/0/1 and discount_amount may be negative when a member overpays,
-# so neither joins the non-negative set.
+# gender is 0/1/2 under the retyped encoding, so it joins the non-negative set;
+# discount_amount may be negative when a member overpays, so it does not.
 EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
     "city",
     "registered_via",
+    "gender",
     "bd",
     "plan_list_price",
     "actual_amount_paid",
@@ -1569,17 +1499,17 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
 # ============================================================================
 # The chain
 # ============================================================================
-# ``preserve_order=False`` is the one engine setting the legacy code left at
-# DuckDB's default. Nothing downstream reads insertion order — every consumer
-# groups by user_id or windows with an explicit ORDER BY — so it only buys
-# memory on the hundred-million-row scans.
+# ``preserve_order=False`` stays off for the same reason as everywhere else in
+# this repo: nothing downstream reads insertion order — every consumer groups by
+# user_id or windows with an explicit ORDER BY — so it only buys memory on the
+# hundred-million-row scans.
 #
 # It does not explain the last digits of the DOUBLE features either. Summing
 # doubles across eight threads is not reproducible: running the legacy module
 # twice, unchanged, moves those columns by ~2e-14, exactly as far as this chain
 # moves them. Compare feature parity with a tolerance, never bit-for-bit.
 (
-    FeatureEngineer(db_path=RAW_DB)
+    FeatureEngineer(db_path=COHORT_DB)
     .set(
         temp_db_path=BUILD_DB,
         overwrite=True,
@@ -1588,43 +1518,35 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
         memory_limit=MEMORY_LIMIT,
         temp_directory=SPILL_DIR,
         preserve_order=False,
-        desc="work on a disposable copy of the canonical raw database",
+        desc="work on a disposable copy of the 2017-02-28 cohort database",
     )
-    # ---- ingest + merge ---------------------------------------------------
-    .sql(
-        INGEST_AND_MERGE,
-        desc="union both snapshots of each table and drop the raw copies",
-    )
-    .set(desc="baseline the chain on the merged tables, before any filter runs")
-    .sql(
-        CREATE_USER_ID_MAP,
-        desc="number every member from the full unfiltered union, then remap each table",
-    )
-    .sql(
-        FILTER_COMMON_USERS,
-        desc="keep only members present in all four tables",
-    )
+    # ---- cohort -----------------------------------------------------------
     .sql(
         FILTER_TO_MARCH_COHORT,
         desc="keep the members the March snapshot labels, which is the competition cohort",
     )
     .sql(
-        NORMALISE_GENDER,
-        desc="gender to -1 unknown / 0 male / 1 female",
+        BUILD_TRAIN,
+        desc="both cutoffs' labels side by side, from the retyped database read-only",
     )
     .sql(
-        CONVERT_DATES,
-        desc="8-digit integer dates to DATE",
+        TRAIN_LABEL_CONTRACT,
+        desc="the cohort label and the retyped v2 label must be the same label",
     )
     .sql(
-        RENAME_TO_USER_ID,
-        desc="the msno column now holds the integer id, so name it that",
+        RENAME_TO_LEGACY_SCHEMA,
+        desc="churn to is_churn and msno to user_id, the names the legacy formulas use",
+    )
+    .set(desc="baseline the chain on the cohort tables, before any filter runs")
+    # ---- feature validation (observed values) -----------------------------
+    .sql(
+        FILTER_COMMON_USERS,
+        desc="keep only members present in all four tables",
     )
     .sql(
-        common_users_sql(MERGE_TABLES),
-        desc="every merged table must now carry the same members",
+        EXCLUDE_UNDESCRIBED_MEMBERS,
+        desc="drop members members_v3 never described; registration_dur needs a date",
     )
-    # ---- filters ----------------------------------------------------------
     .sql(
         EXCLUDE_DUPLICATE_TRANSACTIONS,
         desc="drop members with two non-cancel transactions on one day",
@@ -1642,10 +1564,10 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
         desc="drop members whose membership expires outside 2015-2017",
     )
     .sql(
-        common_users_sql(MERGE_TABLES),
-        desc="the filters must have landed on all four tables together",
+        common_users_sql(COHORT_TABLES),
+        desc="the observed-value filters must have landed on all four tables together",
     )
-    # ---- sequences --------------------------------------------------------
+    # ---- feature engineering ----------------------------------------------
     .sql(
         CREATE_TRANSACTIONS_SEQ,
         desc="split each member's transactions into continuous subscription runs",
@@ -1655,12 +1577,21 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
         desc="how many days each transaction actually moved the expiry",
     )
     .sql(
-        EXCLUDE_OUT_OF_RANGE_PLAN_DAYS,
-        desc="a renewal must extend 1-410 days and a cancel may only shorten",
-    )
-    .sql(
         ADD_PLAN_DAYS_DIFF,
         desc="paid plan days minus the days actually granted",
+    )
+    .sql(
+        ANCHOR_FROM_HISTORY,
+        desc="pin each member to the last transaction the label's history side can see",
+    )
+    .sql(
+        ADD_TOTAL_HOURS,
+        desc="listening seconds to hours",
+    )
+    # ---- engineered feature validation (derived values) -------------------
+    .sql(
+        EXCLUDE_OUT_OF_RANGE_PLAN_DAYS,
+        desc="a renewal must extend 1-410 days and a cancel may only shorten",
     )
     .sql(
         EXCLUDE_CANCEL_BEFORE_PREV_TXN,
@@ -1674,26 +1605,13 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
         EXCLUDE_CONSECUTIVE_CANCELS,
         desc="drop members with two cancels in a row",
     )
-    # ---- anchor -----------------------------------------------------------
-    .sql(
-        ANCHOR_FROM_HISTORY,
-        desc="pin each member to the last transaction the label's history side can see",
-    )
     .sql(
         EXCLUDE_OUTSIDE_TARGET_MONTH,
         desc="keep only members whose history-implied expiry lands in March 2017",
     )
     .sql(
-        ADD_IS_CHURN_TO_MEMBERS,
-        desc="carry the label onto the member table",
-    )
-    .sql(
-        ADD_TOTAL_HOURS,
-        desc="listening seconds to hours",
-    )
-    .sql(
         common_users_sql(SEQ_TABLES),
-        desc="the sequence exclusions must have landed on all five tables together",
+        desc="the derived-value filters must have landed on all five tables together",
     )
     # ---- features ---------------------------------------------------------
     .sql(
@@ -1745,7 +1663,7 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
         desc="enforce the legacy schema, finiteness and value-range contract",
     )
     # ---- corrected output, legacy schema -----------------------------------
-    .summary(desc="the whole database set against the merged tables it started from")
+    .summary(desc="the whole database set against the cohort tables it started from")
     .table_summary(("ml_features",), desc="the corrected feature table, legacy's 34 columns")
     .export(
         FEATURE_OUTPUT,
@@ -1756,7 +1674,7 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
     .export(
         db_path=BASE_DB_OUTPUT,
         overwrite=True,
-        desc="copy the corrected database out before anything is added to it",
+        desc="write the corrected database out before anything is added to it",
     )
     # ---- extended output ---------------------------------------------------
     .sql(
@@ -1789,6 +1707,6 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
     .export(
         db_path=EXTENDED_DB_OUTPUT,
         overwrite=True,
-        desc="copy the extended database out; the build copy goes away with the chain",
+        desc="write the extended database out; the build copy goes away with the chain",
     )
 )
