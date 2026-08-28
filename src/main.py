@@ -8,12 +8,12 @@ labelled cohorts all the way to ML-ready feature tables, writing a database out
 at every stage boundary:
 
     retyped.kkbox.duckdb                          decoded, restricted to usable members
-    kaggle-cohort.cutoff-XXXX.kkbox.duckdb        one per competition cutoff
-    featureValidated.cutoff-XXXX.kkbox.duckdb     observed values validated
-    featureEngineered.cutoff-XXXX.kkbox.duckdb    sequences, anchor, derived columns
-    engineeredFeatureValidated.cutoff-XXXX.kkbox.duckdb   derived values validated
-    mlFeatures.cutoff-XXXX.kkbox.duckdb           the 34-column feature table
-    mlFeatures.extended.cutoff-XXXX.kkbox.duckdb  plus the 12 restored columns
+    cutoff-XXXX.kaggle-cohort.kkbox.duckdb        one per competition cutoff
+    cutoff-XXXX.featureValidated.kkbox.duckdb     observed values validated
+    cutoff-XXXX.featureEngineered.kkbox.duckdb    sequences, anchor, derived columns
+    cutoff-XXXX.engineeredFeatureValidated.kkbox.duckdb   derived values validated
+    cutoff-XXXX.mlFeatures.kkbox.duckdb           the 34-column feature table
+    cutoff-XXXX.mlFeatures.extended.kkbox.duckdb  plus the 12 restored columns
 
 **retyped** holds the decoded data: integer ids, DATE columns, gender as 0/1/2,
 and one churn column per competition cutoff, NULL outside that cohort. The
@@ -120,20 +120,20 @@ FEATURE_COHORTS = (
 def cohort_db(tag: str) -> Path:
     """The cohort database for a cutoff tag."""
 
-    return DATA_DIR / f"kaggle-cohort.cutoff-{tag}.kkbox.duckdb"
+    return DATA_DIR / f"cutoff-{tag}.kaggle-cohort.kkbox.duckdb"
 
 
 def stage_db(stage: str, tag: str) -> Path:
-    """A feature-stage database for a cutoff tag, e.g. featureValidated.cutoff-0228."""
+    """A feature-stage database for a cutoff tag, e.g. cutoff-0228.featureValidated."""
 
-    return DATA_DIR / f"{stage}.cutoff-{tag}.kkbox.duckdb"
+    return DATA_DIR / f"cutoff-{tag}.{stage}.kkbox.duckdb"
 
 
 def feature_parquet(tag: str, *, extended: bool = False) -> Path:
     """The training-ready parquet for a cutoff tag."""
 
     suffix = ".extended" if extended else ""
-    return PROCESSED_DIR / f"mlFeatures.cutoff-{tag}{suffix}.parquet"
+    return PROCESSED_DIR / f"cutoff-{tag}.mlFeatures{suffix}.parquet"
 
 
 # Every table the raw database holds. Nothing is copied out of it: each step
@@ -1906,7 +1906,7 @@ for cohort_cutoff, cohort_column, cohort_tag in COHORTS:
     cohortDB = (
         FeatureEngineer(db_path=RETYPED_DB)
         .set(
-            temp_db_path=WORK_DIR / f"cohort-{cohort_tag}.build.duckdb",
+            temp_db_path=WORK_DIR / f"cutoff-{cohort_tag}.cohort.build.duckdb",
             overwrite=True,
             baseline=False,
             threads=THREADS,
@@ -1938,7 +1938,7 @@ for cutoff, target_start, target_end, label_column, tag in FEATURE_COHORTS:
     mlDB = (
         FeatureEngineer(db_path=cohort_db(tag))
         .set(
-            temp_db_path=WORK_DIR / f"mlFeatures-{tag}.build.duckdb",
+            temp_db_path=WORK_DIR / f"cutoff-{tag}.mlFeatures.build.duckdb",
             overwrite=True,
             baseline=False,
             threads=THREADS,
