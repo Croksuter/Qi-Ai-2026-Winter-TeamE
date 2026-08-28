@@ -1,0 +1,9 @@
+DROP TABLE IF EXISTS transactions;
+DROP TABLE IF EXISTS user_logs;
+DROP TABLE IF EXISTS ml_features;
+DROP TABLE IF EXISTS user_last_txn;
+DROP TABLE IF EXISTS user_membership_history;
+DROP TABLE IF EXISTS user_logs_filtered;
+DROP TABLE IF EXISTS user_logs_features;
+DROP TABLE IF EXISTS transactions_features;
+DROP TABLE IF EXISTS members_features;

@@ -27,8 +27,14 @@ def _digest(module: ModuleType, args: dict, deps: tuple[ModuleType, ...]) -> str
 
     hasher = hashlib.sha256()
     for source in (common, module, *deps):
-        hasher.update(Path(source.__file__).read_bytes())
+        path = Path(source.__file__)
+        hasher.update(path.read_bytes())
         hasher.update(b"\x00")
+        # A step's SQL lives in <step>.<what>.sql files beside its module;
+        # they are as much its source as the .py file, so they hash with it.
+        for sql_file in sorted(path.parent.glob(f"{path.stem}.*.sql")):
+            hasher.update(sql_file.read_bytes())
+            hasher.update(b"\x00")
     canonical = json.dumps(
         {key: str(value) for key, value in sorted(args.items())},
         ensure_ascii=False,

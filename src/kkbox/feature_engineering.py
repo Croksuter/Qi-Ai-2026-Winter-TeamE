@@ -27,6 +27,7 @@ import json
 import os
 import re
 import shutil
+import string
 import weakref
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
@@ -1081,17 +1082,38 @@ class FeatureEngineer:
     @_observed
     def sql(
         self,
-        query: str,
+        query: str | Path,
         *,
+        params: Mapping[str, object] | None = None,
         expect_rows: str | None = None,
         desc: str | None = None,
     ) -> Self:
         """Run trusted DuckDB SQL as one transactional chain step.
 
+        ``query`` is either the SQL text itself or a ``Path`` to a ``.sql``
+        file. A file may carry ``$name`` placeholders (``string.Template``
+        syntax), filled from ``params``; a missing name raises rather than
+        shipping a template fragment, and ``params`` without a file path is
+        an error — inline SQL is expected to be complete.
+
         ``expect_rows`` names a table whose row count must survive the
         statement unchanged — the guard the typed methods apply automatically.
         """
 
+        if isinstance(query, Path):
+            text = query.read_text(encoding="utf-8")
+            if params is not None:
+                try:
+                    text = string.Template(text).substitute(
+                        {key: str(value) for key, value in params.items()}
+                    )
+                except (KeyError, ValueError) as error:
+                    raise FeatureEngineeringError(
+                        f"SQL template {query.name}: {error}"
+                    ) from error
+            query = text
+        elif params is not None:
+            raise FeatureEngineeringError("params require a SQL file path")
         if not query.strip():
             raise FeatureEngineeringError("SQL step must not be empty")
         connection = self._connect()

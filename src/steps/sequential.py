@@ -17,90 +17,25 @@ The first transaction of a member's history carries -1 sentinels in the term
 columns. A genuine expiry term of -1 — a renewal one day before expiry — is
 common, so the aggregates exclude the sentinel row by position
 (sequence_group_id = 0 AND sequence_id = 0), never by value.
+
+SQL:
+
+    common.create-transactions-seq.sql    subscription runs ($data_end)
+    common.add-actual-plan-days.sql       days the expiry actually moved
+    common.add-plan-days-diff.sql         paid minus granted days
+    sequential.build-seq-features.sql     the 13 per-member features
+    sequential.drop-non-sequential.sql    everything this database does not carry
+
+The value contract stays in Python — a program over the column list, and an
+assertion, not a filter: the member set is already final, and a violation
+means the arithmetic broke, not that a member should leave.
 """
 
 from pathlib import Path
 
 from kkbox import FeatureEngineer
 
-from .common import (
-    ADD_ACTUAL_PLAN_DAYS,
-    ADD_PLAN_DAYS_DIFF,
-    ENGINE,
-    WORK_DIR,
-    create_transactions_seq_sql,
-)
-
-BUILD_SEQ_FEATURES = """
-CREATE OR REPLACE TABLE seq_features AS
-WITH anchor_terms AS (
-    SELECT
-        m.user_id,
-        t.before_transaction_term AS last_before_txn_term_days,
-        t.before_membership_expire_term AS last_before_expire_term_days,
-        t.plan_days_diff AS last_plan_days_diff
-    FROM members m
-    JOIN transactions_seq t
-        ON m.user_id = t.user_id
-        AND m.last_seq_id = t.sequence_group_id
-        AND m.p_tx_id = t.sequence_id
-),
-term_stats AS (
-    SELECT
-        user_id,
-        AVG(before_transaction_term) AS txn_term_mean_days,
-        MAX(before_transaction_term) AS txn_term_max_days,
-        AVG(before_membership_expire_term) AS expire_term_mean_days,
-        MAX(before_membership_expire_term) AS expire_term_max_days
-    FROM transactions_seq
-    WHERE NOT (sequence_group_id = 0 AND sequence_id = 0)
-    GROUP BY user_id
-),
-diff_stats AS (
-    SELECT
-        user_id,
-        AVG(plan_days_diff) AS plan_days_diff_mean,
-        MIN(plan_days_diff) AS plan_days_diff_min,
-        MAX(plan_days_diff) AS plan_days_diff_max,
-        CAST(SUM(is_cancel) AS BIGINT) AS cancel_count
-    FROM transactions_seq
-    GROUP BY user_id
-),
-run_stats AS (
-    SELECT
-        user_id,
-        AVG(run_len) AS seq_len_mean,
-        CAST(MAX(run_len) AS BIGINT) AS seq_len_max
-    FROM (
-        SELECT user_id, sequence_group_id, COUNT(*) AS run_len
-        FROM transactions_seq
-        GROUP BY user_id, sequence_group_id
-    ) runs
-    GROUP BY user_id
-)
-SELECT
-    m.user_id,
-    a.last_before_txn_term_days,
-    a.last_before_expire_term_days,
-    a.last_plan_days_diff,
-    d.plan_days_diff_mean,
-    d.plan_days_diff_min,
-    d.plan_days_diff_max,
-    -- a one-transaction member has no non-sentinel term rows; the sentinel
-    -- carries over so the "no prior transaction" case keeps one spelling
-    COALESCE(ts.txn_term_mean_days, -1) AS txn_term_mean_days,
-    COALESCE(ts.txn_term_max_days, -1) AS txn_term_max_days,
-    COALESCE(ts.expire_term_mean_days, -1) AS expire_term_mean_days,
-    COALESCE(ts.expire_term_max_days, -1) AS expire_term_max_days,
-    d.cancel_count,
-    r.seq_len_mean,
-    r.seq_len_max
-FROM members m
-JOIN anchor_terms a USING (user_id)
-JOIN diff_stats d USING (user_id)
-JOIN run_stats r USING (user_id)
-LEFT JOIN term_stats ts USING (user_id)
-"""
+from .common import ENGINE, SQL_DIR, WORK_DIR
 
 SEQ_FEATURE_COLUMNS = (
     "last_before_txn_term_days",
@@ -118,11 +53,9 @@ SEQ_FEATURE_COLUMNS = (
     "seq_len_max",
 )
 
-# The sequential features' own value contract — an assertion, not a filter: the
-# member set is already final, and a violation here means the arithmetic broke,
-# not that a member should leave. Bounds: the data spans 27 months (~820 days),
-# actual plan days sit in [-410, 410] against at most ~450 paid days, and the
-# -1 sentinel is the one value allowed below a term's natural floor.
+# Bounds: the data spans 27 months (~820 days), actual plan days sit in
+# [-410, 410] against at most ~450 paid days, and the -1 sentinel is the one
+# value allowed below a term's natural floor.
 _SEQ_EXPECTED = ", ".join(f"'{column}'" for column in ("user_id", *SEQ_FEATURE_COLUMNS))
 _SEQ_CHECKS = [
     f"""
@@ -170,23 +103,6 @@ FROM violations
 HAVING count(*) > 0
 """
 
-# Everything the sequential database does not carry. members stays: the anchor
-# columns and the label are what a sequence analysis is read against.
-DROP_NON_SEQUENTIAL_TABLES = "\n".join(
-    f"DROP TABLE IF EXISTS {table};"
-    for table in (
-        "transactions",
-        "user_logs",
-        "ml_features",
-        "user_last_txn",
-        "user_membership_history",
-        "user_logs_filtered",
-        "user_logs_features",
-        "transactions_features",
-        "members_features",
-    )
-)
-
 
 def build(engineered_db: Path, out_db: Path, cutoff: str, tag: str) -> None:
     (
@@ -199,19 +115,20 @@ def build(engineered_db: Path, out_db: Path, cutoff: str, tag: str) -> None:
             desc=f"rebuild the sequences from the {cutoff} feature cohort",
         )
         .sql(
-            create_transactions_seq_sql(cutoff),
+            SQL_DIR / "common.create-transactions-seq.sql",
+            params={"data_end": cutoff},
             desc="split each member's transactions into continuous subscription runs",
         )
         .sql(
-            ADD_ACTUAL_PLAN_DAYS,
+            SQL_DIR / "common.add-actual-plan-days.sql",
             desc="how many days each transaction actually moved the expiry",
         )
         .sql(
-            ADD_PLAN_DAYS_DIFF,
+            SQL_DIR / "common.add-plan-days-diff.sql",
             desc="paid plan days minus the days actually granted",
         )
         .sql(
-            BUILD_SEQ_FEATURES,
+            SQL_DIR / "sequential.build-seq-features.sql",
             desc="13 per-member sequential features, anchored and aggregated",
         )
         .expect(
@@ -226,7 +143,7 @@ def build(engineered_db: Path, out_db: Path, cutoff: str, tag: str) -> None:
             desc="hold the sequential features to their value contract",
         )
         .sql(
-            DROP_NON_SEQUENTIAL_TABLES,
+            SQL_DIR / "sequential.drop-non-sequential.sql",
             desc="only the sequences, their features, the members and the label ship here",
         )
         .table_summary(("transactions_seq", "seq_features"), desc="the sequential database")
