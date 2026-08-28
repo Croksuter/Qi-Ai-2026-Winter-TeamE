@@ -12,7 +12,7 @@ at every stage boundary:
     cutoff-XXXX.rawfeature.kkbox.duckdb          observed values validated, nothing derived
     cutoff-XXXX.engineeredFeature.kkbox.duckdb    the 34 statistical features, validated
     cutoff-XXXX.sequential.kkbox.duckdb           the transaction sequences and their features
-    cutoff-XXXX.engineeredFeature.extended.kkbox.duckdb   34 + 12 restored + 13 sequential
+    cutoff-XXXX.extendedFeature.kkbox.duckdb   34 + 12 restored + 13 sequential
 
 **retyped** holds the decoded data: integer ids, DATE columns, gender as 0/1/2,
 and one churn column per competition cutoff, NULL outside that cohort. The
@@ -48,7 +48,7 @@ Each labelled cutoff then runs three chains:
                            member for member: transactions_seq with its run ids
                            and gap arithmetic, plus 13 per-member sequential
                            features held to their own value contract
-    engineeredFeature.extended   ml_features widened to 59 columns: the 34,
+    extendedFeature   ml_features widened to 59 columns: the 34,
                            the 12 a linear model could not take, and the 13
                            sequential features read from the sequential database
 
@@ -146,8 +146,8 @@ def stage_db(stage: str, tag: str) -> Path:
 def feature_parquet(tag: str, *, extended: bool = False) -> Path:
     """The training-ready parquet for a cutoff tag."""
 
-    suffix = ".extended" if extended else ""
-    return PROCESSED_DIR / f"cutoff-{tag}.engineeredFeature{suffix}.parquet"
+    stage = "extendedFeature" if extended else "engineeredFeature"
+    return PROCESSED_DIR / f"cutoff-{tag}.{stage}.parquet"
 
 
 # Every table the raw database holds. Nothing is copied out of it: each step
@@ -1918,7 +1918,7 @@ DROP_NON_SEQUENTIAL_TABLES = "\n".join(
 
 
 # ============================================================================
-# engineeredFeature.extended — 34 + 12 restored + 13 sequential
+# extendedFeature — 34 + 12 restored + 13 sequential
 # ============================================================================
 # The first study compressed the raw data into 34 engineered features because a
 # linear model needs scaled, complete, monotone inputs. A forest does not, so
@@ -2383,11 +2383,11 @@ for cutoff, target_start, target_end, label_column, tag in FEATURE_COHORTS:
         )
     )
 
-    # ---- engineeredFeature.extended ----------------------------------------
+    # ---- extendedFeature ----------------------------------------
     extendedDB = (
         FeatureEngineer(db_path=stage_db("engineeredFeature", tag))
         .set(
-            temp_db_path=WORK_DIR / f"cutoff-{tag}.extended.build.duckdb",
+            temp_db_path=WORK_DIR / f"cutoff-{tag}.extendedFeature.build.duckdb",
             overwrite=True,
             baseline=False,
             threads=THREADS,
@@ -2424,7 +2424,7 @@ for cutoff, target_start, target_end, label_column, tag in FEATURE_COHORTS:
             desc="write the extended feature table for training",
         )
         .export(
-            db_path=stage_db("engineeredFeature.extended", tag),
+            db_path=stage_db("extendedFeature", tag),
             overwrite=True,
             desc="write the extended database out; the build copy goes away with the chain",
         )
