@@ -8,12 +8,11 @@ labelled cohorts all the way to ML-ready feature tables, writing a database out
 at every stage boundary:
 
     retyped.kkbox.duckdb                          decoded, restricted to usable members
-    cutoff-XXXX.kaggle-cohort.kkbox.duckdb        one per competition cutoff
-    cutoff-XXXX.featureValidated.kkbox.duckdb     observed values validated
-    cutoff-XXXX.featureEngineered.kkbox.duckdb    sequences, anchor, derived columns
-    cutoff-XXXX.engineeredFeatureValidated.kkbox.duckdb   derived values validated
-    cutoff-XXXX.mlFeatures.kkbox.duckdb           the 34-column feature table
-    cutoff-XXXX.mlFeatures.extended.kkbox.duckdb  plus the 12 restored columns
+    cutoff-XXXX.cohort-kaggle.kkbox.duckdb        one per competition cutoff
+    cutoff-XXXX.raw-feature.kkbox.duckdb          observed values validated, nothing derived
+    cutoff-XXXX.engineeredFeature.kkbox.duckdb    the 34 statistical features, validated
+    cutoff-XXXX.sequential.kkbox.duckdb           the transaction sequences and their features
+    cutoff-XXXX.engineeredFeature.extended.kkbox.duckdb   34 + 12 restored + 13 sequential
 
 **retyped** holds the decoded data: integer ids, DATE columns, gender as 0/1/2,
 and one churn column per competition cutoff, NULL outside that cohort. The
@@ -32,24 +31,39 @@ January and February — continue into the feature stages, while the April
 cohort's labels were never released (its column holds 2, marking scope only) so
 it stops here as material for the third study.
 
-The four **feature stages** per labelled cutoff are one chain each over the
-same working copy, exported at each boundary:
+Each labelled cutoff then runs three chains:
 
-    featureValidated             the cohort's labelled members, observed values
-                                 checked: duplicate transactions, corrupt
-                                 listening totals, impossible expiry dates
-    featureEngineered            transactions split into subscription runs,
-                                 derived columns, and the labeller's own anchor
-    engineeredFeatureValidated   derived values checked: plan-day bounds,
-                                 irreconcilable cancels, and the anchor expiry
-                                 landing in the target month
-    mlFeatures / extended        the 34 legacy formulas, then the 12 columns a
-                                 linear model could not take
+    raw-feature            the cohort's labelled members with observed values
+                           checked — duplicate transactions, corrupt listening
+                           totals, impossible expiry dates — and nothing derived
+    engineeredFeature      one chain from there through engineering and its own
+                           validation: subscription runs, the labeller's anchor,
+                           derived-value checks (plan-day bounds, irreconcilable
+                           cancels, the anchor expiry landing in the target
+                           month), then the 34 legacy formulas. The sequence
+                           table is dropped before export — it belongs to the
+                           sequential database
+    sequential             a separate database for sequence analysis, rebuilt
+                           from the engineeredFeature cohort so the two agree
+                           member for member: transactions_seq with its run ids
+                           and gap arithmetic, plus 13 per-member sequential
+                           features held to their own value contract
+    engineeredFeature.extended   ml_features widened to 59 columns: the 34,
+                           the 12 a linear model could not take, and the 13
+                           sequential features read from the sequential database
 
 The split is the point: every check on an observed column runs before anything
 is derived, every check on a derived column runs after, and both run on data the
 cutoff has already truncated — no member can be excluded for an anomaly only the
 label side of the cutoff would have shown us.
+
+The sequential features are the columns the extension used to hold back —
+plan_days_diff and the before_*_term arithmetic. Under the legacy anchor those
+could sit on the label side of the cutoff; under the labeller's own anchor every
+one of them is computed from transactions on or before the cutoff, the cutoff
+contract enforces exactly that, and so they enter — through their own value
+contract — instead of waiting on an audit that the anchor correction already
+performed.
 
 The anchor keeps the labeller's own definition. ``WSDMChurnLabeller.scala``
 derives each member's membership expiry from transactions on or before the
@@ -120,11 +134,11 @@ FEATURE_COHORTS = (
 def cohort_db(tag: str) -> Path:
     """The cohort database for a cutoff tag."""
 
-    return DATA_DIR / f"cutoff-{tag}.kaggle-cohort.kkbox.duckdb"
+    return DATA_DIR / f"cutoff-{tag}.cohort-kaggle.kkbox.duckdb"
 
 
 def stage_db(stage: str, tag: str) -> Path:
-    """A feature-stage database for a cutoff tag, e.g. cutoff-0228.featureValidated."""
+    """A feature-stage database for a cutoff tag, e.g. cutoff-0228.raw-feature."""
 
     return DATA_DIR / f"cutoff-{tag}.{stage}.kkbox.duckdb"
 
@@ -133,7 +147,7 @@ def feature_parquet(tag: str, *, extended: bool = False) -> Path:
     """The training-ready parquet for a cutoff tag."""
 
     suffix = ".extended" if extended else ""
-    return PROCESSED_DIR / f"cutoff-{tag}.mlFeatures{suffix}.parquet"
+    return PROCESSED_DIR / f"cutoff-{tag}.engineeredFeature{suffix}.parquet"
 
 
 # Every table the raw database holds. Nothing is copied out of it: each step
@@ -209,6 +223,18 @@ def reading_retyped(body: str) -> str:
     if not statement.endswith(";"):
         statement += ";"
     return f"ATTACH '{RETYPED_DB}' AS retyped_src (READ_ONLY);\n{statement}\nDETACH retyped_src;"
+
+
+def reading_sequential(tag: str, body: str) -> str:
+    """Wrap a statement so it reads a cutoff's sequential database read-only."""
+
+    statement = body.strip()
+    if not statement.endswith(";"):
+        statement += ";"
+    return (
+        f"ATTACH '{stage_db('sequential', tag)}' AS seq_src (READ_ONLY);\n"
+        f"{statement}\nDETACH seq_src;"
+    )
 
 
 def as_date(column: str) -> str:
@@ -514,7 +540,7 @@ HAVING count(*) > 0
 
 
 # ============================================================================
-# featureValidated — cohort membership
+# raw-feature — cohort membership
 # ============================================================================
 # The cohort is everyone this cutoff's snapshot labels. The cohort database
 # carries the whole id domain with the label NULL outside the cohort, so the
@@ -592,7 +618,7 @@ RENAME_TO_LEGACY_SCHEMA = "ALTER TABLE members RENAME COLUMN churn TO is_churn;\
 )
 
 # ============================================================================
-# featureValidated — observed values inside their plausible ranges
+# raw-feature — observed values inside their plausible ranges
 # ============================================================================
 # A member the features cannot describe leaves before anything is derived.
 # Everything here reads only columns the cohort database delivered; every check
@@ -681,7 +707,7 @@ WHERE YEAR(membership_expire_date) < 2015
 
 
 # ============================================================================
-# featureEngineered — sequences
+# engineeredFeature — sequences
 # ============================================================================
 def create_transactions_seq_sql(data_end: str) -> str:
     """Split each member's transactions into continuous subscription runs.
@@ -863,7 +889,7 @@ UPDATE transactions_seq SET plan_days_diff = payment_plan_days - actual_plan_day
 
 
 # ============================================================================
-# featureEngineered — anchor
+# engineeredFeature — anchor
 # ============================================================================
 def anchor_from_history_sql(cutoff: str) -> str:
     """Pin each member to the last transaction the label's history side can see.
@@ -947,7 +973,7 @@ UPDATE user_logs SET total_hours = total_secs * 1.0 / 3600;
 """
 
 # ============================================================================
-# engineeredFeatureValidated — derived values inside their plausible ranges
+# engineeredFeature — derived values inside their plausible ranges
 # ============================================================================
 # Every filter here reads a column the engineering stage produced. Excluding a
 # member is commutative across these — each one only looks inside its own
@@ -1105,7 +1131,7 @@ HAVING count(*) > 0
 
 
 # ============================================================================
-# mlFeatures — Phase 1: prerequisite tables
+# engineeredFeature — Phase 1: prerequisite tables
 # ============================================================================
 USER_LAST_TXN = """
 CREATE OR REPLACE TABLE user_last_txn AS
@@ -1204,7 +1230,7 @@ WHERE ul.date >= ult.log_start_date
 """
 
 # ============================================================================
-# mlFeatures — Phase 2
+# engineeredFeature — Phase 2
 # ============================================================================
 USER_LOGS_FEATURES = """
 CREATE OR REPLACE TABLE user_logs_features AS
@@ -1490,7 +1516,7 @@ WHERE m.last_expire_date IS NOT NULL
 """
 
 # ============================================================================
-# mlFeatures — Phase 3
+# engineeredFeature — Phase 3
 # ============================================================================
 ML_FEATURES = """
 CREATE OR REPLACE TABLE ml_features AS
@@ -1544,7 +1570,7 @@ WHERE m.last_expire_date IS NOT NULL
 """
 
 # ============================================================================
-# mlFeatures — the legacy validate_ml_features contract, kept intact
+# engineeredFeature — the legacy validate_ml_features contract, kept intact
 # ============================================================================
 EXPECTED_ML_FEATURE_COLUMNS = (
     "user_id",
@@ -1710,13 +1736,196 @@ def value_contract_sql(
 
 
 # ============================================================================
-# mlFeatures extended — the columns logistic regression could not take
+# sequential — the transaction sequences and their per-member features
+# ============================================================================
+# A separate database for sequence analysis, rebuilt from the engineeredFeature
+# cohort so the two agree member for member: the engineeredFeature database
+# keeps the final cohort's raw transactions, and sequence construction is a
+# pure per-member function of them, so rebuilding reproduces exactly the runs
+# the feature chain derived and then dropped before export.
+#
+# The 13 per-member features are the arithmetic the extension used to hold
+# back — plan_days_diff and the before_*_term columns. Under the legacy anchor
+# those could sit on the label side of the cutoff; here every one of them is
+# computed from transactions on or before the cutoff (the sequence table holds
+# nothing else), so they enter — through the value contract below — instead of
+# waiting on an audit the anchor correction already performed.
+#
+# The first transaction of a member's history carries -1 sentinels in the term
+# columns. A genuine expiry term of -1 — a renewal one day before expiry — is
+# common, so the aggregates exclude the sentinel row by position
+# (sequence_group_id = 0 AND sequence_id = 0), never by value.
+BUILD_SEQ_FEATURES = """
+CREATE OR REPLACE TABLE seq_features AS
+WITH anchor_terms AS (
+    SELECT
+        m.user_id,
+        t.before_transaction_term AS last_before_txn_term_days,
+        t.before_membership_expire_term AS last_before_expire_term_days,
+        t.plan_days_diff AS last_plan_days_diff
+    FROM members m
+    JOIN transactions_seq t
+        ON m.user_id = t.user_id
+        AND m.last_seq_id = t.sequence_group_id
+        AND m.p_tx_id = t.sequence_id
+),
+term_stats AS (
+    SELECT
+        user_id,
+        AVG(before_transaction_term) AS txn_term_mean_days,
+        MAX(before_transaction_term) AS txn_term_max_days,
+        AVG(before_membership_expire_term) AS expire_term_mean_days,
+        MAX(before_membership_expire_term) AS expire_term_max_days
+    FROM transactions_seq
+    WHERE NOT (sequence_group_id = 0 AND sequence_id = 0)
+    GROUP BY user_id
+),
+diff_stats AS (
+    SELECT
+        user_id,
+        AVG(plan_days_diff) AS plan_days_diff_mean,
+        MIN(plan_days_diff) AS plan_days_diff_min,
+        MAX(plan_days_diff) AS plan_days_diff_max,
+        CAST(SUM(is_cancel) AS BIGINT) AS cancel_count
+    FROM transactions_seq
+    GROUP BY user_id
+),
+run_stats AS (
+    SELECT
+        user_id,
+        AVG(run_len) AS seq_len_mean,
+        CAST(MAX(run_len) AS BIGINT) AS seq_len_max
+    FROM (
+        SELECT user_id, sequence_group_id, COUNT(*) AS run_len
+        FROM transactions_seq
+        GROUP BY user_id, sequence_group_id
+    ) runs
+    GROUP BY user_id
+)
+SELECT
+    m.user_id,
+    a.last_before_txn_term_days,
+    a.last_before_expire_term_days,
+    a.last_plan_days_diff,
+    d.plan_days_diff_mean,
+    d.plan_days_diff_min,
+    d.plan_days_diff_max,
+    -- a one-transaction member has no non-sentinel term rows; the sentinel
+    -- carries over so the "no prior transaction" case keeps one spelling
+    COALESCE(ts.txn_term_mean_days, -1) AS txn_term_mean_days,
+    COALESCE(ts.txn_term_max_days, -1) AS txn_term_max_days,
+    COALESCE(ts.expire_term_mean_days, -1) AS expire_term_mean_days,
+    COALESCE(ts.expire_term_max_days, -1) AS expire_term_max_days,
+    d.cancel_count,
+    r.seq_len_mean,
+    r.seq_len_max
+FROM members m
+JOIN anchor_terms a USING (user_id)
+JOIN diff_stats d USING (user_id)
+JOIN run_stats r USING (user_id)
+LEFT JOIN term_stats ts USING (user_id)
+"""
+
+SEQ_FEATURE_COLUMNS = (
+    "last_before_txn_term_days",
+    "last_before_expire_term_days",
+    "last_plan_days_diff",
+    "plan_days_diff_mean",
+    "plan_days_diff_min",
+    "plan_days_diff_max",
+    "txn_term_mean_days",
+    "txn_term_max_days",
+    "expire_term_mean_days",
+    "expire_term_max_days",
+    "cancel_count",
+    "seq_len_mean",
+    "seq_len_max",
+)
+
+# The sequential features' own value contract — an assertion, not a filter: the
+# member set is already final, and a violation here means the arithmetic broke,
+# not that a member should leave. Bounds: the data spans 27 months (~820 days),
+# actual plan days sit in [-410, 410] against at most ~450 paid days, and the
+# -1 sentinel is the one value allowed below a term's natural floor.
+_SEQ_EXPECTED = ", ".join(f"'{column}'" for column in ("user_id", *SEQ_FEATURE_COLUMNS))
+_SEQ_CHECKS = [
+    f"""
+    SELECT 'schema mismatch, found ' || list(column_name ORDER BY column_index)::VARCHAR
+           AS violation
+    FROM duckdb_columns()
+    WHERE table_name = 'seq_features'
+    HAVING list(column_name ORDER BY column_index) <> [{_SEQ_EXPECTED}]
+    """
+]
+_SEQ_CHECKS += [
+    f"""
+    SELECT '{column} non-finite in ' || count(*)::VARCHAR || ' rows' AS violation
+    FROM seq_features WHERE NOT isfinite({column}) HAVING count(*) > 0
+    """
+    for column in SEQ_FEATURE_COLUMNS
+]
+_SEQ_CHECKS += [
+    f"""
+    SELECT '{column} outside [{low}, {high}] in ' || count(*)::VARCHAR || ' rows' AS violation
+    FROM seq_features WHERE {column} < {low} OR {column} > {high}
+    HAVING count(*) > 0
+    """
+    for column, low, high in (
+        ("last_before_txn_term_days", -1, 820),
+        ("last_before_expire_term_days", -820, 820),
+        ("last_plan_days_diff", -450, 900),
+        ("plan_days_diff_mean", -450, 900),
+        ("plan_days_diff_min", -450, 900),
+        ("plan_days_diff_max", -450, 900),
+        ("txn_term_mean_days", -1, 820),
+        ("txn_term_max_days", -1, 820),
+        ("expire_term_mean_days", -820, 820),
+        ("expire_term_max_days", -820, 820),
+        ("cancel_count", 0, 10000),
+        ("seq_len_mean", 1, 10000),
+        ("seq_len_max", 1, 10000),
+    )
+]
+_SEQ_VIOLATIONS = "\n    UNION ALL".join(_SEQ_CHECKS)
+SEQ_FEATURES_CONTRACT = f"""
+WITH violations AS ({_SEQ_VIOLATIONS})
+SELECT error('seq_features value contract failed: ' || string_agg(violation, '; '))
+FROM violations
+HAVING count(*) > 0
+"""
+
+# The sequence table belongs to the sequential database; the feature database
+# ships without it.
+DROP_TRANSACTIONS_SEQ = "DROP TABLE transactions_seq;"
+
+# Everything the sequential database does not carry. members, train and
+# msno_map stay: the anchor columns and the labels are what a sequence
+# analysis is read against.
+DROP_NON_SEQUENTIAL_TABLES = "\n".join(
+    f"DROP TABLE IF EXISTS {table};"
+    for table in (
+        "transactions",
+        "user_logs",
+        "ml_features",
+        "user_last_txn",
+        "user_membership_history",
+        "user_logs_filtered",
+        "user_logs_features",
+        "transactions_features",
+        "members_features",
+    )
+)
+
+
+# ============================================================================
+# engineeredFeature.extended — 34 + 12 restored + 13 sequential
 # ============================================================================
 # The first study compressed the raw data into 34 engineered features because a
 # linear model needs scaled, complete, monotone inputs. A forest does not, so
-# these come back. Everything below is read from the history side of the cutoff
-# only, and the anchor's own price falls back through a cancel exactly as the
-# legacy payment features do.
+# the 12 columns it could not take come back, and the 13 sequential features
+# join them from the sequential database. Everything is read from the history
+# side of the cutoff only, and the anchor's own price falls back through a
+# cancel exactly as the legacy payment features do.
 #
 #   registered_via       registration channel; churn 2.67%..10.98% across codes
 #   city                 city code; churn 3.19%..6.35%
@@ -1732,24 +1941,22 @@ def value_contract_sql(
 # (The churn rates above were measured on the February cohort's raw-based build;
 # they are context, not contracts.)
 #
-# Deliberately absent: plan_days_diff and the before_*_term columns. They
-# separate churn strongly (>30 days difference churns 55%) but are defined off
-# the same expiry arithmetic the label uses, so they go in only after a leakage
-# audit clears them.
-def extended_features_sql(cutoff: str) -> str:
-    """Widen ml_features with the 12 restored columns, history side only."""
+# The sequence table here is the sequential database's: it holds only
+# transactions on or before the cutoff by construction, which is why the
+# legacy history WHERE is gone.
+def extended_features_sql(tag: str) -> str:
+    """Widen ml_features to 59 columns, reading the sequential database."""
 
-    return f"""
+    return reading_sequential(
+        tag,
+        """
 CREATE OR REPLACE TABLE ml_features_extra AS
-WITH history AS (
-    SELECT * FROM transactions_seq WHERE transaction_date <= DATE '{cutoff}'
-),
-tx_history AS (
+WITH tx_history AS (
     SELECT
         user_id,
         CAST(max(sequence_group_id) + 1 AS BIGINT) AS sequence_group_count,
         CAST(count(*) AS BIGINT) AS total_tx_count
-    FROM history
+    FROM seq_src.transactions_seq
     GROUP BY user_id
 ),
 priced AS (
@@ -1764,11 +1971,11 @@ priced AS (
             THEN pp.actual_amount_paid ELSE p.actual_amount_paid
         END AS actual_amount_paid
     FROM user_last_txn ult
-    JOIN transactions_seq p
+    JOIN seq_src.transactions_seq p
         ON ult.user_id = p.user_id
         AND ult.last_seq_id = p.sequence_group_id
         AND ult.p_tx_id = p.sequence_id
-    LEFT JOIN transactions_seq pp
+    LEFT JOIN seq_src.transactions_seq pp
         ON ult.user_id = pp.user_id
         AND ult.last_seq_id = pp.sequence_group_id
         AND ult.pp_tx_id = pp.sequence_id
@@ -1796,14 +2003,16 @@ LEFT JOIN priced pr ON m.user_id = pr.user_id
 LEFT JOIN tx_history th ON m.user_id = th.user_id;
 
 CREATE OR REPLACE TABLE ml_features_widened AS
-SELECT f.*, x.* EXCLUDE (user_id)
+SELECT f.*, x.* EXCLUDE (user_id), s.* EXCLUDE (user_id)
 FROM ml_features f
-JOIN ml_features_extra x USING (user_id);
+JOIN ml_features_extra x USING (user_id)
+JOIN seq_src.seq_features s USING (user_id);
 
 DROP TABLE ml_features;
 ALTER TABLE ml_features_widened RENAME TO ml_features;
 DROP TABLE IF EXISTS ml_features_extra;
-"""
+""",
+    )
 
 
 EXTENDED_ONLY_COLUMNS = (
@@ -1820,10 +2029,14 @@ EXTENDED_ONLY_COLUMNS = (
     "sequence_group_count",
     "total_tx_count",
 )
-EXPECTED_EXTENDED_COLUMNS = EXPECTED_ML_FEATURE_COLUMNS + EXTENDED_ONLY_COLUMNS
+EXPECTED_EXTENDED_COLUMNS = (
+    EXPECTED_ML_FEATURE_COLUMNS + EXTENDED_ONLY_COLUMNS + SEQ_FEATURE_COLUMNS
+)
 EXTENDED_BINARY_COLUMNS = BINARY_FEATURE_COLUMNS + ("gender_missing", "bd_missing", "is_free_plan")
 # gender is 0/1/2 under the retyped encoding, so it joins the non-negative set;
-# discount_amount may be negative when a member overpays, so it does not.
+# discount_amount may be negative when a member overpays, so it does not, and
+# neither do the sequential term and diff columns — their ranges are held by
+# SEQ_FEATURES_CONTRACT before they ever reach this table.
 EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
     "city",
     "registered_via",
@@ -1833,6 +2046,9 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
     "actual_amount_paid",
     "sequence_group_count",
     "total_tx_count",
+    "cancel_count",
+    "seq_len_mean",
+    "seq_len_max",
 )
 
 
@@ -1935,10 +2151,10 @@ for cohort_cutoff, cohort_column, cohort_tag in COHORTS:
     )
 
 for cutoff, target_start, target_end, label_column, tag in FEATURE_COHORTS:
-    mlDB = (
+    engineeredFeatureDB = (
         FeatureEngineer(db_path=cohort_db(tag))
         .set(
-            temp_db_path=WORK_DIR / f"cutoff-{tag}.mlFeatures.build.duckdb",
+            temp_db_path=WORK_DIR / f"cutoff-{tag}.engineeredFeature.build.duckdb",
             overwrite=True,
             baseline=False,
             threads=THREADS,
@@ -1995,9 +2211,9 @@ for cutoff, target_start, target_end, label_column, tag in FEATURE_COHORTS:
             desc="the observed-value filters must have landed on all four tables together",
         )
         .export(
-            db_path=stage_db("featureValidated", tag),
+            db_path=stage_db("raw-feature", tag),
             overwrite=True,
-            desc="checkpoint: the cohort with observed values validated",
+            desc="checkpoint: the cohort with observed values validated, nothing derived",
         )
         # ---- featureEngineered --------------------------------------------
         .sql(
@@ -2020,12 +2236,7 @@ for cutoff, target_start, target_end, label_column, tag in FEATURE_COHORTS:
             ADD_TOTAL_HOURS,
             desc="listening seconds to hours",
         )
-        .export(
-            db_path=stage_db("featureEngineered", tag),
-            overwrite=True,
-            desc="checkpoint: sequences, derived columns and the anchor in place",
-        )
-        # ---- engineeredFeatureValidated -----------------------------------
+        # ---- engineeredFeature: derived-value validation ------------------
         .sql(
             EXCLUDE_OUT_OF_RANGE_PLAN_DAYS,
             desc="a renewal must extend 1-410 days and a cancel may only shorten",
@@ -2050,12 +2261,7 @@ for cutoff, target_start, target_end, label_column, tag in FEATURE_COHORTS:
             common_users_sql(SEQ_TABLES),
             desc="the derived-value filters must have landed on all five tables together",
         )
-        .export(
-            db_path=stage_db("engineeredFeatureValidated", tag),
-            overwrite=True,
-            desc="checkpoint: the cohort with derived values validated",
-        )
-        # ---- mlFeatures ---------------------------------------------------
+        # ---- engineeredFeature: the 34 statistical features ---------------
         .sql(
             USER_LAST_TXN,
             desc="last effective transaction per member; cancels fall back to the prior paid one",
@@ -2106,6 +2312,10 @@ for cutoff, target_start, target_end, label_column, tag in FEATURE_COHORTS:
         )
         .summary(desc="the whole database set against the cohort tables it started from")
         .table_summary(("ml_features",), desc="the feature table, legacy's 34 columns")
+        .sql(
+            DROP_TRANSACTIONS_SEQ,
+            desc="the sequence table ships in the sequential database instead",
+        )
         .export(
             feature_parquet(tag),
             table="ml_features",
@@ -2113,14 +2323,82 @@ for cutoff, target_start, target_end, label_column, tag in FEATURE_COHORTS:
             desc="write the feature table for training",
         )
         .export(
-            db_path=stage_db("mlFeatures", tag),
+            db_path=stage_db("engineeredFeature", tag),
             overwrite=True,
-            desc="write the feature database out before anything is added to it",
+            desc="the engineered features; the build copy goes away with the chain",
         )
-        # ---- mlFeatures extended ------------------------------------------
+    )
+
+    # ---- sequential: a separate database for sequence analysis ------------
+    # Rebuilt from the engineeredFeature cohort's raw transactions, so the run
+    # ids reproduce exactly what the feature chain derived and then dropped.
+    sequentialDB = (
+        FeatureEngineer(db_path=stage_db("engineeredFeature", tag))
+        .set(
+            temp_db_path=WORK_DIR / f"cutoff-{tag}.sequential.build.duckdb",
+            overwrite=True,
+            baseline=False,
+            threads=THREADS,
+            memory_limit=MEMORY_LIMIT,
+            temp_directory=SPILL_DIR,
+            preserve_order=False,
+            desc=f"rebuild the sequences from the {cutoff} feature cohort",
+        )
         .sql(
-            extended_features_sql(cutoff),
-            desc="restore the columns a linear model could not use",
+            create_transactions_seq_sql(cutoff),
+            desc="split each member's transactions into continuous subscription runs",
+        )
+        .sql(
+            ADD_ACTUAL_PLAN_DAYS,
+            desc="how many days each transaction actually moved the expiry",
+        )
+        .sql(
+            ADD_PLAN_DAYS_DIFF,
+            desc="paid plan days minus the days actually granted",
+        )
+        .sql(
+            BUILD_SEQ_FEATURES,
+            desc="13 per-member sequential features, anchored and aggregated",
+        )
+        .expect(
+            "seq_features",
+            columns=len(SEQ_FEATURE_COLUMNS) + 1,
+            nulls=0,
+            key="user_id",
+            reference_table="members",
+        )
+        .sql(
+            SEQ_FEATURES_CONTRACT,
+            desc="hold the sequential features to their value contract",
+        )
+        .sql(
+            DROP_NON_SEQUENTIAL_TABLES,
+            desc="only the sequences, their features, the members and the labels ship here",
+        )
+        .table_summary(("transactions_seq", "seq_features"), desc="the sequential database")
+        .export(
+            db_path=stage_db("sequential", tag),
+            overwrite=True,
+            desc="write the sequential database",
+        )
+    )
+
+    # ---- engineeredFeature.extended ----------------------------------------
+    extendedDB = (
+        FeatureEngineer(db_path=stage_db("engineeredFeature", tag))
+        .set(
+            temp_db_path=WORK_DIR / f"cutoff-{tag}.extended.build.duckdb",
+            overwrite=True,
+            baseline=False,
+            threads=THREADS,
+            memory_limit=MEMORY_LIMIT,
+            temp_directory=SPILL_DIR,
+            preserve_order=False,
+            desc=f"widen the {cutoff} engineered features",
+        )
+        .sql(
+            extended_features_sql(tag),
+            desc="widen to 59 columns: the 12 restored plus the 13 sequential",
         )
         .expect(
             "ml_features",
@@ -2146,7 +2424,7 @@ for cutoff, target_start, target_end, label_column, tag in FEATURE_COHORTS:
             desc="write the extended feature table for training",
         )
         .export(
-            db_path=stage_db("mlFeatures.extended", tag),
+            db_path=stage_db("engineeredFeature.extended", tag),
             overwrite=True,
             desc="write the extended database out; the build copy goes away with the chain",
         )
