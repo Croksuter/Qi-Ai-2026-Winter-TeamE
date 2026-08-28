@@ -8,8 +8,8 @@ labelled cohorts all the way to ML-ready feature tables, writing a database out
 at every stage boundary:
 
     retyped.kkbox.duckdb                          decoded, restricted to usable members
-    cutoff-XXXX.cohort-kaggle.kkbox.duckdb        one per competition cutoff
-    cutoff-XXXX.raw-feature.kkbox.duckdb          observed values validated, nothing derived
+    cutoff-XXXX.cohortKaggle.kkbox.duckdb        one per competition cutoff
+    cutoff-XXXX.rawfeature.kkbox.duckdb          observed values validated, nothing derived
     cutoff-XXXX.engineeredFeature.kkbox.duckdb    the 34 statistical features, validated
     cutoff-XXXX.sequential.kkbox.duckdb           the transaction sequences and their features
     cutoff-XXXX.engineeredFeature.extended.kkbox.duckdb   34 + 12 restored + 13 sequential
@@ -33,7 +33,7 @@ it stops here as material for the third study.
 
 Each labelled cutoff then runs three chains:
 
-    raw-feature            the cohort's labelled members with observed values
+    rawfeature            the cohort's labelled members with observed values
                            checked — duplicate transactions, corrupt listening
                            totals, impossible expiry dates — and nothing derived
     engineeredFeature      one chain from there through engineering and its own
@@ -134,11 +134,11 @@ FEATURE_COHORTS = (
 def cohort_db(tag: str) -> Path:
     """The cohort database for a cutoff tag."""
 
-    return DATA_DIR / f"cutoff-{tag}.cohort-kaggle.kkbox.duckdb"
+    return DATA_DIR / f"cutoff-{tag}.cohortKaggle.kkbox.duckdb"
 
 
 def stage_db(stage: str, tag: str) -> Path:
-    """A feature-stage database for a cutoff tag, e.g. cutoff-0228.raw-feature."""
+    """A feature-stage database for a cutoff tag, e.g. cutoff-0228.rawfeature."""
 
     return DATA_DIR / f"cutoff-{tag}.{stage}.kkbox.duckdb"
 
@@ -540,7 +540,7 @@ HAVING count(*) > 0
 
 
 # ============================================================================
-# raw-feature — cohort membership
+# rawfeature — cohort membership
 # ============================================================================
 # The cohort is everyone this cutoff's snapshot labels. The cohort database
 # carries the whole id domain with the label NULL outside the cohort, so the
@@ -618,7 +618,7 @@ RENAME_TO_LEGACY_SCHEMA = "ALTER TABLE members RENAME COLUMN churn TO is_churn;\
 )
 
 # ============================================================================
-# raw-feature — observed values inside their plausible ranges
+# rawfeature — observed values inside their plausible ranges
 # ============================================================================
 # A member the features cannot describe leaves before anything is derived.
 # Everything here reads only columns the cohort database delivered; every check
@@ -2211,7 +2211,7 @@ for cutoff, target_start, target_end, label_column, tag in FEATURE_COHORTS:
             desc="the observed-value filters must have landed on all four tables together",
         )
         .export(
-            db_path=stage_db("raw-feature", tag),
+            db_path=stage_db("rawfeature", tag),
             overwrite=True,
             desc="checkpoint: the cohort with observed values validated, nothing derived",
         )
