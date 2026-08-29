@@ -1,4 +1,4 @@
-"""src/main.py builds the retyped database and one database per cutoff.
+"""src/main.py builds every database, from the id domain to the feature stages.
 
 It is a script, not a module of callables: importing it runs the build. Every
 test here reads its source or runs it as a subprocess against a fixture, and
@@ -14,6 +14,9 @@ from pathlib import Path
 
 import duckdb
 import pytest
+
+from steps.extended_feature import EXPECTED_EXTENDED_COLUMNS
+from steps.sequential import SEQ_FEATURE_COLUMNS
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = PROJECT_ROOT / "src" / "main.py"
@@ -85,6 +88,14 @@ def built(tmp_path_factory) -> Path:
     script = root / "src" / "main.py"
     script.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(SCRIPT, script)
+    # The step modules must come along: ``steps.common`` derives the project
+    # root from its own ``__file__``, so the real package would point the build
+    # at the real data directory and rebuild it under whatever else is running.
+    shutil.copytree(
+        SCRIPT.parent / "steps",
+        script.parent / "steps",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
 
     raw_db = root / "data" / "raw" / "kkbox.duckdb"
     raw_db.parent.mkdir(parents=True, exist_ok=True)
@@ -114,43 +125,69 @@ def _tables(db: Path) -> list[str]:
         connection.close()
 
 
-def test_source_is_a_script_reading_raw_read_only() -> None:
+def _query(db: Path, sql: str) -> list[tuple]:
+    connection = duckdb.connect(str(db), read_only=True)
+    try:
+        return connection.execute(sql).fetchall()
+    finally:
+        connection.close()
+
+
+def _originals(built: Path) -> dict[int, str]:
+    """The integer id -> hash mapping, which lives in msnoMap alone."""
+
+    return dict(_query(built / "msnoMap.kkbox.duckdb", "SELECT msno, msno_original FROM msno_map"))
+
+
+def test_source_is_an_orchestrator_over_the_step_modules() -> None:
     source = SCRIPT.read_text(encoding="utf-8")
 
     imports = sorted(
         line.strip() for line in source.splitlines() if line.startswith(("import ", "from "))
     )
-    assert imports == ["from kkbox import FeatureEngineer", "from pathlib import Path"]
+    assert imports == [
+        (
+            "from steps import cohort, common, engineered_feature, extended_feature, "
+            "msnomap, retype, sequential"
+        ),
+        "from steps import rawfeature as rawfeature_step",
+        "import steps",
+    ]
     assert "argparse" not in source
+    assert "FeatureEngineer(" not in source, "every chain lives in its step module"
+
     # The canonical raw database is only ever attached read-only: never copied,
     # never checkpointed, so a reader holding it open cannot block the build.
-    assert "READ_ONLY" in source
-    assert "temp_db_path=RETYPE_BUILD_DB" not in source
-    assert source.count("FeatureEngineer(") == 4
+    attachments = [
+        line
+        for sql in sorted((SCRIPT.parent / "steps").glob("*.sql"))
+        for line in sql.read_text(encoding="utf-8").splitlines()
+        if "ATTACH '$raw_db'" in line
+    ]
+    assert attachments and all("READ_ONLY" in line for line in attachments)
 
 
 def test_retyped_database_decodes_without_filtering(built: Path) -> None:
     retyped = built / "retyped.kkbox.duckdb"
-    assert _tables(retyped) == ["churn", "members", "msno_map", "transactions", "user_logs"]
+    assert _tables(retyped) == ["churn", "members", "transactions", "user_logs"], (
+        "the hash -> id mapping lives in msnoMap alone"
+    )
+    originals = _originals(built)
 
     connection = duckdb.connect(str(retyped), read_only=True)
     try:
         types = {
             table: {row[0]: row[1] for row in connection.execute(f"DESCRIBE {table}").fetchall()}
-            for table in ("members", "transactions", "user_logs", "msno_map")
+            for table in ("members", "transactions", "user_logs")
         }
-        mapping = connection.execute("SELECT msno, msno_original FROM msno_map ORDER BY msno")
-        pairs = dict(mapping.fetchall())
         members = connection.execute(
-            "SELECT map.msno_original, m.gender, m.registration_init_time "
-            "FROM members m JOIN msno_map map USING (msno) ORDER BY map.msno_original"
+            "SELECT msno, gender, registration_init_time FROM members"
         ).fetchall()
     finally:
         connection.close()
 
     # the id domain covers everyone, including D who has no members_v3 record
-    assert set(pairs.values()) == {"A", "B", "C", "D"}
-    assert types["msno_map"]["msno_original"] == "VARCHAR"
+    assert set(originals.values()) == {"A", "B", "C", "D"}
     for table in ("members", "transactions", "user_logs"):
         assert types[table]["msno"] == "BIGINT"
     assert types["members"]["registration_init_time"] == "DATE"
@@ -159,7 +196,7 @@ def test_retyped_database_decodes_without_filtering(built: Path) -> None:
     assert types["transactions"]["membership_expire_date"] == "DATE"
     assert types["user_logs"]["date"] == "DATE"
 
-    by_member = {msno: (gender, registered) for msno, gender, registered in members}
+    by_member = {originals[msno]: (gender, registered) for msno, gender, registered in members}
     assert by_member["A"][0] == 0, "male"
     assert by_member["B"][0] == 1, "female"
     assert by_member["C"][0] == 2, "recorded NULL falls in the else bucket"
@@ -167,14 +204,14 @@ def test_retyped_database_decodes_without_filtering(built: Path) -> None:
 
 
 def test_churn_carries_one_column_per_cutoff(built: Path) -> None:
-    connection = duckdb.connect(str(built / "retyped.kkbox.duckdb"), read_only=True)
-    try:
-        rows = connection.execute(
-            "SELECT map.msno_original, c.cutoff_0131, c.cutoff_0228, c.cutoff_0331 "
-            "FROM churn c JOIN msno_map map USING (msno) ORDER BY map.msno_original"
-        ).fetchall()
-    finally:
-        connection.close()
+    originals = _originals(built)
+    rows = sorted(
+        (originals[msno], *labels)
+        for msno, *labels in _query(
+            built / "retyped.kkbox.duckdb",
+            "SELECT msno, cutoff_0131, cutoff_0228, cutoff_0331 FROM churn",
+        )
+    )
 
     assert rows == [
         ("A", 0, 1, None),
@@ -186,10 +223,11 @@ def test_churn_carries_one_column_per_cutoff(built: Path) -> None:
 
 @pytest.mark.parametrize(("tag", "cutoff"), COHORTS)
 def test_cohort_database_stops_at_its_cutoff(built: Path, tag: str, cutoff: str) -> None:
-    database = built / f"kaggle-cohort.cutoff-{tag}.kkbox.duckdb"
-    assert _tables(database) == ["members", "msno_map", "transactions", "user_logs"], (
-        "the churn table is folded into members"
+    database = built / f"cutoff-{tag}.cohortKaggle.kkbox.duckdb"
+    assert _tables(database) == ["members", "transactions", "user_logs"], (
+        "the churn table is folded into members; no cohort carries the id mapping"
     )
+    originals = _originals(built)
 
     connection = duckdb.connect(str(database), read_only=True)
     try:
@@ -199,10 +237,12 @@ def test_cohort_database_stops_at_its_cutoff(built: Path, tag: str, cutoff: str)
         late_logs = connection.execute(
             f"SELECT count(*) FROM user_logs WHERE date > DATE '{cutoff}'"
         ).fetchone()[0]
-        labels = connection.execute(
-            "SELECT map.msno_original, m.churn FROM members m JOIN msno_map map USING (msno) "
-            "WHERE m.churn IS NOT NULL ORDER BY map.msno_original"
-        ).fetchall()
+        labels = sorted(
+            (originals[msno], churn)
+            for msno, churn in connection.execute(
+                "SELECT msno, churn FROM members WHERE churn IS NOT NULL"
+            ).fetchall()
+        )
     finally:
         connection.close()
 
@@ -214,6 +254,32 @@ def test_cohort_database_stops_at_its_cutoff(built: Path, tag: str, cutoff: str)
         "0331": [("B", 2), ("C", 2)],
     }[tag]
     assert labels == expected
+
+
+@pytest.mark.parametrize("tag", ["0131", "0228"])
+def test_feature_stages_share_one_sequence_table(built: Path, tag: str) -> None:
+    def stage(name: str) -> Path:
+        return built / f"cutoff-{tag}.{name}.kkbox.duckdb"
+
+    fingerprint = "SELECT row_count, user_count, content_sum FROM transactions_seq_fingerprint"
+    assert _query(stage("engineeredFeature"), fingerprint) == _query(
+        stage("sequential"), fingerprint
+    )
+    assert "transactions_seq" not in _tables(stage("engineeredFeature"))
+    assert _tables(stage("sequential")) == [
+        "members",
+        "seq_features",
+        "transactions_seq",
+        "transactions_seq_fingerprint",
+    ]
+
+    seq_columns = [row[0] for row in _query(stage("sequential"), "DESCRIBE seq_features")]
+    assert seq_columns == ["user_id", *SEQ_FEATURE_COLUMNS]
+    extended_columns = [row[0] for row in _query(stage("extendedFeature"), "DESCRIBE ml_features")]
+    assert extended_columns == list(EXPECTED_EXTENDED_COLUMNS)
+    assert not (built / "cutoff-0331.rawfeature.kkbox.duckdb").exists(), (
+        "the April cohort has no labels and stops at its cohort database"
+    )
 
 
 def test_the_canonical_raw_database_is_untouched(built: Path) -> None:
