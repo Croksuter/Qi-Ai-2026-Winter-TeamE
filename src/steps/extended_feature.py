@@ -1,8 +1,8 @@
-"""extendedFeature — ml_features widened to 59 columns.
+"""extendedFeature — ml_features widened to 62 columns.
 
 The first study compressed the raw data into 34 engineered features because a
 linear model needs scaled, complete, monotone inputs. A forest does not, so
-the 12 columns it could not take come back, and the 13 sequential features
+the 12 columns it could not take come back, and the 16 sequential features
 join them from the sequential database, attached read-only. Everything is read
 from the history side of the cutoff only, and the anchor's own price falls
 back through a cancel exactly as the legacy payment features do.
@@ -57,7 +57,12 @@ EXTENDED_ONLY_COLUMNS = (
 EXPECTED_EXTENDED_COLUMNS = (
     EXPECTED_ML_FEATURE_COLUMNS + EXTENDED_ONLY_COLUMNS + SEQ_FEATURE_COLUMNS
 )
-EXTENDED_BINARY_COLUMNS = BINARY_FEATURE_COLUMNS + ("gender_missing", "bd_missing", "is_free_plan")
+EXTENDED_BINARY_COLUMNS = BINARY_FEATURE_COLUMNS + (
+    "gender_missing",
+    "bd_missing",
+    "is_free_plan",
+    "has_prior_txn",
+)
 # gender is 0/1/2 under the retyped encoding, so it joins the non-negative set;
 # discount_amount may be negative when a member overpays, so it does not, and
 # neither do the sequential term and diff columns — their ranges are held by
@@ -71,6 +76,8 @@ EXTENDED_NONNEGATIVE_COLUMNS = NONNEGATIVE_FEATURE_COLUMNS + (
     "actual_amount_paid",
     "sequence_group_count",
     "total_tx_count",
+    "renewal_count",
+    "resubscribe_gap_max_days",
     "cancel_count",
     "seq_len_mean",
     "seq_len_max",
@@ -90,7 +97,7 @@ def build(engineered_db: Path, sequential_db: Path, out_db: Path, parquet: Path,
         .sql(
             SQL_DIR / "extended_feature.widen-ml-features.sql",
             params={"sequential_db": sequential_db},
-            desc="widen to 59 columns: the 12 restored plus the 13 sequential",
+            desc="widen to 62 columns: the 12 restored plus the 16 sequential",
         )
         .expect(
             "ml_features",

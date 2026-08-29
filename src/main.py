@@ -8,8 +8,8 @@ database under ``data/``:
     cutoff-XXXX.cohortKaggle.kkbox.duckdb       one per competition cutoff
     cutoff-XXXX.rawfeature.kkbox.duckdb         observed values validated
     cutoff-XXXX.engineeredFeature.kkbox.duckdb  the 34 statistical features
-    cutoff-XXXX.sequential.kkbox.duckdb         the sequences and their 13 features
-    cutoff-XXXX.extendedFeature.kkbox.duckdb    34 + 12 restored + 13 sequential
+    cutoff-XXXX.sequential.kkbox.duckdb         the sequences and their 16 features
+    cutoff-XXXX.extendedFeature.kkbox.duckdb    34 + 12 restored + 16 sequential
 
 plus the training parquets under ``data/processed/``. The hash -> integer id
 mapping exists in exactly one place — msnoMap — and every other database

@@ -5,7 +5,10 @@ runs, pin each member to the labeller's own anchor, validate every derived
 value (plan-day bounds, irreconcilable cancels, the anchor expiry landing in
 the target month), then assemble the first study's 34 feature formulas,
 untouched. The sequence table is dropped before export — it ships in the
-sequential database instead.
+sequential database instead — but not before its fingerprint (row count,
+member count, a sum over every row's whole-row hash) is written to
+``transactions_seq_fingerprint``, so the sequential step can prove its rebuild
+is the same table and not a near copy.
 
 The anchor keeps the labeller's definition. ``WSDMChurnLabeller.scala``
 derives each member's membership expiry from transactions on or before the
@@ -37,6 +40,7 @@ $target_start, $target_end where named):
     engineered_feature.transactions-features.sql      8 payment features
     engineered_feature.members-features.sql           2 tenure features
     engineered_feature.ml-features.sql                the 34-column join
+    common.fingerprint-transactions-seq.sql           what the dropped table was ($table)
 
 The user-level exclusions and the value contract stay in Python: each is a
 program over table or column lists, not a constant.
@@ -293,7 +297,7 @@ def value_contract_sql(
         SELECT 'schema mismatch, found ' || list(column_name ORDER BY column_index)::VARCHAR
                AS violation
         FROM duckdb_columns()
-        WHERE table_name = '{table}'
+        WHERE table_name = '{table}' AND database_name = current_database()
         HAVING list(column_name ORDER BY column_index) <> [{expected}]
         """
     ]
@@ -453,6 +457,11 @@ def build(
         )
         .summary(desc="the whole database set against the rawfeature tables it started from")
         .table_summary(("ml_features",), desc="the feature table, legacy's 34 columns")
+        .sql(
+            SQL_DIR / "common.fingerprint-transactions-seq.sql",
+            params={"table": "transactions_seq_fingerprint"},
+            desc="pin the sequence table down before dropping it: every row, every column",
+        )
         .sql(
             "DROP TABLE transactions_seq;",
             desc="the sequence table ships in the sequential database instead",
