@@ -315,8 +315,9 @@ KKBox/
 ## 7. 실행 방법
 
 ```bash
-# 환경 설정
-uv sync
+# 환경 설정 (conda-forge 단일 환경, environment.yml)
+conda env create -f environment.yml
+conda activate kkbox
 ```
 
 ```python

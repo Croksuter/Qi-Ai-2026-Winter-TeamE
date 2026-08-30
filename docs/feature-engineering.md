@@ -272,7 +272,7 @@ has no config loader, CLI parser, or wrapper function. Paths and source table
 names are visible next to the chained operations.
 
 ```bash
-uv run python src/main_target.py
+python src/main_target.py
 ```
 
 The active chain copies `data/raw/kkbox.duckdb` to
@@ -296,7 +296,7 @@ feature sequence. It expresses all eight domain steps through generic `apply()`
 calls, then atomically exports only `ml_features`:
 
 ```bash
-uv run python src/main_migrated.py
+python src/main_migrated.py
 ```
 
 The script works in-place on `data/work/kkbox.duckdb`. It does not copy or
@@ -315,10 +315,10 @@ production output is required.
 CLI options:
 
 ```bash
-uv run python src/main.py
-uv run python src/main.py --config configs/pipeline.toml
-uv run python src/main.py --temp-db data/work/features-experiment.duckdb
-uv run python src/main.py --output data/processed/experimental_ml_features.parquet
+python src/main.py
+python src/main.py --config configs/pipeline.toml
+python src/main.py --temp-db data/work/features-experiment.duckdb
+python src/main.py --output data/processed/experimental_ml_features.parquet
 ```
 
 It reads the configured work database and builds and validates `ml_features`

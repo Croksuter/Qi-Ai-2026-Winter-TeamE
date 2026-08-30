@@ -1,0 +1,33 @@
+# The one environment for this repository: conda-forge only.
+#
+#     conda env create -f environment.yml
+#     conda activate kkbox
+#
+# conda-forge's pytorch resolves to the CUDA build by itself when the NVIDIA
+# driver is present (the __cuda virtual package), so torch.cuda.is_available()
+# is True inside this environment on the GPU box with no extra channel; on a
+# machine without a driver it falls back to the CPU build. The pip section
+# installs this package editable so `import kkbox` and `import steps` (via
+# pytest's pythonpath) resolve to src/.
+name: kkbox
+channels:
+  - conda-forge
+dependencies:
+  - python=3.13
+  - pip
+  # pinned: 1.5 refuses DETACH inside a transaction, which every chain step
+  # runs in; the pipeline is verified on 1.4
+  - python-duckdb=1.4.*
+  - pandas>=2.3
+  - pyarrow>=19
+  - scikit-learn>=1.6
+  - pytorch>=2.6
+  - matplotlib>=3.10
+  - seaborn>=0.13
+  - rich>=14
+  - tqdm>=4.67
+  - openpyxl>=3.1
+  - pytest>=8
+  - ruff>=0.8
+  - pip:
+      - -e .

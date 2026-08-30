@@ -22,8 +22,12 @@ fingerprint만 manifest로 추적한다.
 명령줄 래퍼는 없다. 모든 작업은 Python API로 호출한다.
 
 ```bash
-uv sync --all-groups
+conda env create -f environment.yml
+conda activate kkbox
 ```
+
+환경은 `environment.yml` 하나다(conda-forge). NVIDIA 드라이버가 있는 머신에서는 conda-forge의
+pytorch가 CUDA 빌드로 풀리므로 별도 채널 없이 `torch.cuda.is_available()`이 참이다.
 
 ```python
 from kkbox import raw, pipeline
