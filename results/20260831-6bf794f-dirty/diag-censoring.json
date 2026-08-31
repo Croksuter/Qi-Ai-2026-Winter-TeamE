@@ -1,0 +1,184 @@
+{
+  "provenance": {
+    "git_commit": "6bf794fd2d9aebbac8b047d8f9da3bafc8dbeb4d",
+    "git_dirty": true,
+    "created_utc": "2026-08-30T14:44:25+00:00",
+    "python": "3.11.16",
+    "versions": {
+      "sklearn": "1.9.0",
+      "xgboost": "3.2.0",
+      "duckdb": "1.4.4",
+      "numpy": "2.4.6",
+      "pandas": "3.0.5"
+    },
+    "params": {
+      "n_estimators": 500,
+      "learning_rate": 0.05,
+      "max_depth": 6,
+      "tree_method": "hist",
+      "device": "cuda",
+      "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    "inputs": {
+      "data/processed/cutoff-0131.extendedFeature.parquet": "4ad4222189d2b84464a75ade89fdf467cfcaeb9554b2b10314a5eca85ba821e8",
+      "data/processed/cutoff-0228.extendedFeature.parquet": "ecc6b57ca70ed228cd287df68334bcbb66176500fb15601c1086f90baedbf31b"
+    }
+  },
+  "censoring_by_d_bucket": {
+    "1-7": {
+      "members": 138750,
+      "churn": 0.0752432432,
+      "week_1_zero": 0.3291603604,
+      "week_2_zero": 0.216172973,
+      "week_3_zero": 0.220972973,
+      "week_4_zero": 0.2215567568,
+      "log_acc_zero": 0.3291603604,
+      "max_ratio_zero": 0.3291603604
+    },
+    "8-14": {
+      "members": 143091,
+      "churn": 0.0840234536,
+      "week_1_zero": 1.0,
+      "week_2_zero": 0.2937012111,
+      "week_3_zero": 0.2079585718,
+      "week_4_zero": 0.2120888106,
+      "log_acc_zero": 1.0,
+      "max_ratio_zero": 1.0
+    },
+    "15-21": {
+      "members": 161459,
+      "churn": 0.0699991948,
+      "week_1_zero": 1.0,
+      "week_2_zero": 1.0,
+      "week_3_zero": 0.3075517624,
+      "week_4_zero": 0.2120414471,
+      "log_acc_zero": 1.0,
+      "max_ratio_zero": 1.0
+    },
+    "22-28": {
+      "members": 135817,
+      "churn": 0.0779578403,
+      "week_1_zero": 1.0,
+      "week_2_zero": 1.0,
+      "week_3_zero": 1.0,
+      "week_4_zero": 0.2789636054,
+      "log_acc_zero": 1.0,
+      "max_ratio_zero": 1.0
+    },
+    "29-31": {
+      "members": 94369,
+      "churn": 0.0441246596,
+      "week_1_zero": 1.0,
+      "week_2_zero": 1.0,
+      "week_3_zero": 1.0,
+      "week_4_zero": 1.0,
+      "log_acc_zero": 1.0,
+      "max_ratio_zero": 1.0
+    }
+  },
+  "d_alone": {
+    "roc_auc_temporal": 0.4687755856178316,
+    "roc_auc_temporal_negated": 0.5312244143821685,
+    "corr_with_churn_train": -0.025409371864791107
+  },
+  "r2_on_d": {
+    "log_term_max": 0.47195264031130413,
+    "log_days_ratio": 0.33684216817792234,
+    "log_acc": 0.22754647018818652,
+    "max_ratio": 0.2136019598482134,
+    "week_2": 0.17896430017491005,
+    "num_unq_avg": 0.13912388398169262,
+    "log_term_avg": 0.1383598182469361,
+    "week_3": 0.12771038074079832,
+    "week_1": 0.12211444809150951,
+    "total_hours_avg": 0.11848939460302133,
+    "num_100_avg": 0.10571270494657148,
+    "num_75_avg": 0.1008742275358474,
+    "log_term_median": 0.0964086400380385,
+    "num_50_avg": 0.08524124364700747,
+    "num_25_avg": 0.07574346143975363,
+    "log_std": 0.06216635603903675,
+    "num_985_avg": 0.06176879524794143,
+    "log_term_min": 0.04822908845939233,
+    "num_100_ratio": 0.04381827608275213,
+    "week_4": 0.04252189259099026,
+    "had_churn": 0.04222690489171965,
+    "last_plan_days_diff": 0.02713936467134037,
+    "plan_days_diff_mean": 0.024515103222787826,
+    "registration_dur": 0.023231291818575528,
+    "week_day_ratio": 0.017749327202662202,
+    "payment_method_id": 0.017490735496803134,
+    "sequence_group_count": 0.013606079500331547,
+    "num_25_ratio": 0.013206301402144849,
+    "bd": 0.008758359121386783,
+    "registered_via": 0.00801397025854611,
+    "membership_months": 0.007151693321550745,
+    "tx_seq_length": 0.006779630418571103,
+    "resubscribe_gap_max_days": 0.006689788068077851,
+    "gender": 0.005291687859933392,
+    "gender_missing": 0.00504398074722423,
+    "last_is_auto_renew": 0.004979054251688875,
+    "bd_missing": 0.0048439195331004825,
+    "total_tx_count": 0.004156703960014219,
+    "renewal_count": 0.0035331743764731582,
+    "city": 0.0030815749839946394,
+    "plan_days_diff_min": 0.002955713007133043,
+    "seq_len_max": 0.002376239033469507,
+    "plan_days_diff_max": 0.0022460406726734217,
+    "is_free_plan": 0.002200538170467725,
+    "cancel_exist": 0.001513212152761012,
+    "expire_term_mean_days": 0.0012675745253523107,
+    "cancel_count": 0.0012633707937136363,
+    "seq_len_mean": 0.001228806619449796,
+    "txn_term_mean_days": 0.0012112413932241495,
+    "expire_term_max_days": 0.001123710344081097,
+    "txn_term_max_days": 0.0009594806779821274,
+    "actual_plan_months": 0.0008979890522905487,
+    "has_prior_txn": 0.0008483490720111453,
+    "last_is_cancel": 0.0007318552892348062,
+    "last_before_expire_term_days": 0.0005557524791426349,
+    "last_before_txn_term_days": 0.0005350181396862608,
+    "payment_plan_months": 0.00013804587983123895,
+    "plan_list_price": 6.650537728891681e-05,
+    "actual_amount_paid": 6.195095534577977e-05,
+    "discount_amount": 3.0864685899190114e-05
+  },
+  "xgboost_arms": {
+    "d_only": {
+      "roc_auc": 0.5317424927696659,
+      "roc_auc_std": 0.0,
+      "pr_auc": 0.07947325785459985,
+      "pr_auc_std": 0.0
+    },
+    "features_62": {
+      "roc_auc": 0.8711022299078193,
+      "roc_auc_std": 0.0,
+      "pr_auc": 0.5059253071710823,
+      "pr_auc_std": 0.0
+    },
+    "features_62_plus_d": {
+      "roc_auc": 0.8720243292251644,
+      "roc_auc_std": 0.0,
+      "pr_auc": 0.5122499881656404,
+      "pr_auc_std": 0.0
+    },
+    "features_without_censored_windows": {
+      "roc_auc": 0.869198320448249,
+      "roc_auc_std": 0.0,
+      "pr_auc": 0.5040753806500166,
+      "pr_auc_std": 0.0
+    },
+    "residualised_on_d_plus_d": {
+      "roc_auc": 0.8402905274321529,
+      "roc_auc_std": 0.0,
+      "pr_auc": 0.4623202891840713,
+      "pr_auc_std": 0.0
+    }
+  }
+}

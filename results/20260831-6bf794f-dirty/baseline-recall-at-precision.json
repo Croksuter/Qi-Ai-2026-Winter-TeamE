@@ -1,0 +1,112 @@
+{
+  "provenance": {
+    "git_commit": "6bf794fd2d9aebbac8b047d8f9da3bafc8dbeb4d",
+    "git_dirty": true,
+    "created_utc": "2026-08-30T14:52:52+00:00",
+    "python": "3.11.16",
+    "versions": {
+      "sklearn": "1.9.0",
+      "xgboost": "3.2.0",
+      "duckdb": "1.4.4",
+      "numpy": "2.4.6",
+      "pandas": "3.0.5"
+    },
+    "params": {
+      "rf_trees": 100,
+      "random_state": 0,
+      "test_size": 0.2
+    },
+    "inputs": {
+      "data/processed/cutoff-0131.engineeredFeature.parquet": "19c12ebee3994ce62cefe429c5de859529fce259a1a72ce971cfff9976d56ef9",
+      "data/processed/cutoff-0228.engineeredFeature.parquet": "fa01fdcda8e555b7bcf481d33c9d08d725bb8af583fea848b9e4e080bdb2bd89",
+      "data/processed/cutoff-0131.extendedFeature.parquet": "4ad4222189d2b84464a75ade89fdf467cfcaeb9554b2b10314a5eca85ba821e8",
+      "data/processed/cutoff-0228.extendedFeature.parquet": "ecc6b57ca70ed228cd287df68334bcbb66176500fb15601c1086f90baedbf31b"
+    }
+  },
+  "results": {
+    "engineeredFeature/logistic_regression/B_like_merged_80_20": {
+      "pr_auc": 0.4390125921376821,
+      "roc_auc": 0.8458241411826722,
+      "recall_at_p50": 0.4569827237533946,
+      "test_churn": 0.06367479387644728,
+      "seconds": 18
+    },
+    "engineeredFeature/logistic_regression/B_like_merged_80_20_grouped_by_member": {
+      "pr_auc": 0.4555596840606,
+      "roc_auc": 0.851136173550091,
+      "recall_at_p50": 0.48774902679184795,
+      "test_churn": 0.0643135118019786,
+      "seconds": 18
+    },
+    "engineeredFeature/logistic_regression/temporal_0131_to_0228": {
+      "pr_auc": 0.4820362560482909,
+      "roc_auc": 0.8438635629270717,
+      "recall_at_p50": 0.5072036605725828,
+      "test_churn": 0.0720386169868416,
+      "seconds": 12
+    },
+    "engineeredFeature/random_forest/B_like_merged_80_20": {
+      "pr_auc": 0.4606506903360948,
+      "roc_auc": 0.8623205818078623,
+      "recall_at_p50": 0.48662390940082045,
+      "test_churn": 0.06367479387644728,
+      "seconds": 79
+    },
+    "engineeredFeature/random_forest/B_like_merged_80_20_grouped_by_member": {
+      "pr_auc": 0.4730063871230784,
+      "roc_auc": 0.8646142207194966,
+      "recall_at_p50": 0.506125486604076,
+      "test_churn": 0.0643135118019786,
+      "seconds": 81
+    },
+    "engineeredFeature/random_forest/temporal_0131_to_0228": {
+      "pr_auc": 0.4457080119541471,
+      "roc_auc": 0.8257179075879348,
+      "recall_at_p50": 0.5197559618278129,
+      "test_churn": 0.0720386169868416,
+      "seconds": 45
+    },
+    "extendedFeature/logistic_regression/B_like_merged_80_20": {
+      "pr_auc": 0.45405539025476765,
+      "roc_auc": 0.8498838995413345,
+      "recall_at_p50": 0.49529092274802106,
+      "test_churn": 0.06367479387644728,
+      "seconds": 33
+    },
+    "extendedFeature/logistic_regression/B_like_merged_80_20_grouped_by_member": {
+      "pr_auc": 0.4701553469696219,
+      "roc_auc": 0.8544684227395403,
+      "recall_at_p50": 0.5174032516601786,
+      "test_churn": 0.0643135118019786,
+      "seconds": 34
+    },
+    "extendedFeature/logistic_regression/temporal_0131_to_0228": {
+      "pr_auc": 0.4916352802314577,
+      "roc_auc": 0.847163789738465,
+      "recall_at_p50": 0.5418513098501556,
+      "test_churn": 0.0720386169868416,
+      "seconds": 17
+    },
+    "extendedFeature/random_forest/B_like_merged_80_20": {
+      "pr_auc": 0.4794095691436663,
+      "roc_auc": 0.8734286779088135,
+      "recall_at_p50": 0.5183451782515746,
+      "test_churn": 0.06367479387644728,
+      "seconds": 98
+    },
+    "extendedFeature/random_forest/B_like_merged_80_20_grouped_by_member": {
+      "pr_auc": 0.49301041007411245,
+      "roc_auc": 0.876071029992185,
+      "recall_at_p50": 0.5327455919395466,
+      "test_churn": 0.0643135118019786,
+      "seconds": 98
+    },
+    "extendedFeature/random_forest/temporal_0131_to_0228": {
+      "pr_auc": 0.4721726934609027,
+      "roc_auc": 0.8465197628403849,
+      "recall_at_p50": 0.5483232681328194,
+      "test_churn": 0.0720386169868416,
+      "seconds": 57
+    }
+  }
+}
