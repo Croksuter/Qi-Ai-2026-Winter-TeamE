@@ -315,7 +315,8 @@ KKBox/
 ## 7. 실행 방법
 
 ```bash
-# 환경 설정 (conda-forge 단일 환경, environment.yml)
+# 환경 설정 (Python 3.11, conda-forge + rapidsai 단일 환경, environment.yml)
+# GPU: pytorch / xgboost / cuML 전부 CUDA 13. cuML RF는 호스트 RAM을 많이 쓴다 (README 참고).
 conda env create -f environment.yml
 conda activate kkbox
 ```

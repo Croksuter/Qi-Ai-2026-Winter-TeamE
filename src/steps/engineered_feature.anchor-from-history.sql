@@ -17,17 +17,24 @@ WITH history AS (
     WHERE transaction_date <= DATE '$cutoff'
 ),
 ranked AS (
+    -- The labeller's own tie-break, verbatim (data/raw/WSDMChurnLabeller.scala,
+    -- calculateLastday, lines 101-133): on one day the row with the smallest
+    -- plan_sig wins - a *string* comparison of price||days||method with no
+    -- separator, quirk included, because that is what produced the labels;
+    -- only among rows with the same plan_sig does a cancel beat a renewal
+    -- (line 127), two renewals keep the later expiry (124), two cancels the
+    -- earlier one (121). Do not "fix" the ordering: changing it moves ~2,000
+    -- members per cutoff out of the labelled cohort.
     SELECT
         *,
         ROW_NUMBER() OVER (
             PARTITION BY user_id
-            ORDER BY 
-        transaction_date DESC,
-        plan_sig ASC,
-        is_cancel DESC,
-        CASE WHEN is_cancel = 0 THEN membership_expire_date END DESC,
-        CASE WHEN is_cancel = 1 THEN membership_expire_date END ASC
-
+            ORDER BY
+                transaction_date DESC,
+                plan_sig ASC,
+                is_cancel DESC,
+                CASE WHEN is_cancel = 0 THEN membership_expire_date END DESC,
+                CASE WHEN is_cancel = 1 THEN membership_expire_date END ASC
         ) AS rn
     FROM history
 ),

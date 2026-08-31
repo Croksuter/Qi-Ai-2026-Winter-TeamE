@@ -3,9 +3,10 @@ name = "kkbox"
 version = "0.1.0"
 description = "Reproducible KKBox churn-prediction data pipeline"
 readme = "README.md"
-requires-python = ">=3.13"
+requires-python = ">=3.11"
 dependencies = [
     "duckdb>=1.4.3,<1.5",
+    "imbalanced-learn>=0.13",
     "matplotlib>=3.10.8",
     "openpyxl>=3.1.5",
     "pandas>=2.3.3",
@@ -14,6 +15,7 @@ dependencies = [
     "scikit-learn>=1.6",
     "seaborn>=0.13.2",
     "torch>=2.6",
+    "xgboost>=3.0",
     "tqdm>=4.67.1",
 ]
 
@@ -36,6 +38,6 @@ pythonpath = ["src"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py313"
+target-version = "py311"
 include = ["src/kkbox/**/*.py", "src/main.py", "src/main_target.py", "tests/**/*.py"]
 extend-exclude = ["src/kkbox/_legacy"]

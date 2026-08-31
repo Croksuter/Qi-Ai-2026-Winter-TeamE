@@ -26,8 +26,12 @@ conda env create -f environment.yml
 conda activate kkbox
 ```
 
-환경은 `environment.yml` 하나다(conda-forge). NVIDIA 드라이버가 있는 머신에서는 conda-forge의
-pytorch가 CUDA 빌드로 풀리므로 별도 채널 없이 `torch.cuda.is_available()`이 참이다.
+환경은 `environment.yml` 하나다 — Python 3.11, conda-forge + rapidsai. NVIDIA 드라이버(CUDA 13 기준
+580 이상)가 있는 머신에서는 pytorch·xgboost·cuML이 모두 GPU로 풀린다. Python이 3.11인 이유는
+RAPIDS cuML(GPU random forest / logistic regression)이 3.11 전용이기 때문이다. GPU 메모리는 넉넉하지만
+(RTX 2060 SUPER 8 GB에서 피크 ~1 GB) cuML의 random forest는 숲을 호스트 RAM에 두므로 685k행에서
+100 trees ≈ 5 GB, 300 trees ≈ 9 GB가 필요하다 — 15 GB 머신에선 트리 수를 제한하거나
+`systemd-run --user --scope -p MemoryMax=6G`로 격리해 돌린다.
 
 ```python
 from kkbox import raw, pipeline

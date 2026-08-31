@@ -1,27 +1,43 @@
-# The one environment for this repository: conda-forge only.
+# The one environment for this repository.
 #
 #     conda env create -f environment.yml
 #     conda activate kkbox
 #
-# conda-forge's pytorch resolves to the CUDA build by itself when the NVIDIA
-# driver is present (the __cuda virtual package), so torch.cuda.is_available()
-# is True inside this environment on the GPU box with no extra channel; on a
-# machine without a driver it falls back to the CPU build. The pip section
-# installs this package editable so `import kkbox` and `import steps` (via
-# pytest's pythonpath) resolve to src/.
+# Python 3.11 because RAPIDS cuML (GPU random forest / logistic regression)
+# ships for 3.11 only; everything else here supports it. cuda-version pins
+# one CUDA 13 runtime for cuML, pytorch and xgboost alike, so on a machine
+# with an NVIDIA driver (>= 580 for CUDA 13) all three land on the GPU;
+# the RTX 2060 SUPER (Turing, compute capability 7.5) is inside RAPIDS'
+# supported range (>= 7.0) and its 8 GB is ample (peaks ~1 GB here) - the
+# binding limit on that box is host RAM: cuML's random forest keeps the
+# forest on the host, ~5 GB at 100 trees on 685k rows, ~9 GB at 300. The
+# pip section installs this package editable so `import kkbox` and
+# `import steps` (via pytest's pythonpath) resolve to src/.
 name: kkbox
 channels:
+  - rapidsai
   - conda-forge
 dependencies:
-  - python=3.13
+  - python=3.11
   - pip
-  # pinned: 1.5 refuses DETACH inside a transaction, which every chain step
-  # runs in; the pipeline is verified on 1.4
+  - cuda-version=13.*
+  - cuml=26.08
+  # nvcc's activation script is what lets cupy/cuML JIT kernels find the CUDA
+  # headers (no CUDA_PATH to set by hand); cudart-dev and cccl carry them
+  - cuda-nvcc
+  - cuda-cudart-dev
+  - cuda-cccl
+  - pytorch>=2.6
+  # from conda-forge explicitly: the rapidsai channel's rapids-xgboost is
+  # being retired (RSN0062)
+  - conda-forge::py-xgboost>=3.0
+  # pinned: duckdb 1.5 refuses DETACH inside a transaction, which every chain
+  # step runs in; the pipeline is verified on 1.4
   - python-duckdb=1.4.*
   - pandas>=2.3
   - pyarrow>=19
   - scikit-learn>=1.6
-  - pytorch>=2.6
+  - imbalanced-learn>=0.13
   - matplotlib>=3.10
   - seaborn>=0.13
   - rich>=14

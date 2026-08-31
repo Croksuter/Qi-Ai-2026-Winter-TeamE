@@ -24,3 +24,6 @@ wheels/
 /*.log
 logs
 **/tmp
+
+# tracked result snapshots (JSON + hash sidecars only)
+!/results/
