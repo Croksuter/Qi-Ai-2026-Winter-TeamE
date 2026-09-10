@@ -155,14 +155,25 @@ def widen_in_place_sql() -> str:
     )
 
 
-def build(cutoff: str, target_start: str, target_end: str, tag: str) -> None:
-    cohort_db = DATA_DIR / f"cutoff-{tag}.cohortKaggle.kkbox.duckdb"
+def build(
+    cutoff: str,
+    target_start: str,
+    target_end: str,
+    tag: str,
+    cohort_db: Path | None = None,
+    out_prefix: str = "cutoff",
+) -> None:
+    """Flag-not-delete feature build. ``cohort_db``/``out_prefix`` let a research
+    variant (e.g. the full-Kaggle cohort of src/full_kaggle_cohort.py) reuse the
+    exact same chain on another cohort database without touching these outputs."""
+
+    cohort_db = cohort_db or DATA_DIR / f"cutoff-{tag}.cohortKaggle.kkbox.duckdb"
     no_transactions = "SELECT user_id FROM members EXCEPT SELECT DISTINCT user_id FROM transactions"
     no_anchor = "SELECT user_id FROM members WHERE last_expire_date IS NULL"
     (
         FeatureEngineer(db_path=cohort_db)
         .set(
-            temp_db_path=WORK_DIR / f"cutoff-{tag}.ablation.build.duckdb",
+            temp_db_path=WORK_DIR / f"{out_prefix}-{tag}.ablation.build.duckdb",
             overwrite=True,
             baseline=False,
             # column profiling on 100M log rows at every one of 35 steps is
@@ -282,20 +293,20 @@ def build(cutoff: str, target_start: str, target_end: str, tag: str) -> None:
         .sql(widen_in_place_sql(), desc="widen to 62 columns in place")
         .expect("ml_features", key="user_id", reference_table="members")
         .export(
-            ABLATION_DIR / f"cutoff-{tag}.ml_features.parquet",
+            ABLATION_DIR / f"{out_prefix}-{tag}.ml_features.parquet",
             table="ml_features",
             overwrite=True,
             desc="every member's features",
         )
         .export(
-            ABLATION_DIR / f"cutoff-{tag}.exclusion_reasons.parquet",
+            ABLATION_DIR / f"{out_prefix}-{tag}.exclusion_reasons.parquet",
             table="exclusion_reasons",
             overwrite=True,
             desc="who each filter would have removed",
         )
     )
-    stamp(ABLATION_DIR / f"cutoff-{tag}.ml_features.parquet")
-    stamp(ABLATION_DIR / f"cutoff-{tag}.exclusion_reasons.parquet")
+    stamp(ABLATION_DIR / f"{out_prefix}-{tag}.ml_features.parquet")
+    stamp(ABLATION_DIR / f"{out_prefix}-{tag}.exclusion_reasons.parquet")
 
 
 def load(tag: str) -> tuple[pd.DataFrame, pd.DataFrame]:

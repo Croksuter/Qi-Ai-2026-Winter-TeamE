@@ -1,0 +1,13 @@
+# Paper A's protocol: 0131 + 0228 merged, stratified 5-fold, repeated over seeds.
+name: cv-paper-A
+features: extendedFeature
+split:
+  kind: kfold
+  cutoffs: ["0131", "0228"]
+  folds: 5
+  group_by_member: false
+seeds: [0, 1, 2, 3, 4]
+models:
+  - {name: lr, kind: logistic_regression, max_iter: 1000}
+  - {name: rf, kind: random_forest, n_estimators: 100}
+  - {name: xgb, kind: xgboost, n_estimators: 500, learning_rate: 0.05, max_depth: 6, device: cuda}

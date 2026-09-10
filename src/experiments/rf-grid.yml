@@ -1,0 +1,11 @@
+# Random forest parameter grid on the temporal split: 2 x 3 = 6 forests per seed.
+name: rf-grid-temporal
+features: extendedFeature
+split: {kind: temporal, train: ["0131"], test: "0228"}
+seeds: [0, 1]
+models:
+  - name: rf
+    kind: random_forest
+    n_estimators: [100, 300]
+    max_depth: [null, 12, 24]
+    class_weight: balanced_subsample

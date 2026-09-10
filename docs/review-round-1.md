@@ -84,12 +84,12 @@
 | E1 노이즈 바닥 | 모든 Δ의 하한 | XGB-34/62, RF-62, LR-62 × seed 0–9 × (A 프로토콜 CV, temporal). mean±std, seed range | <1h (GPU XGB, CPU RF) |
 | ~~E2 paired 검정~~ 완료 — `docs/protocol-diagnostics.md` §2 | 같은 테스트셋 쌍 비교 | 0228 예측 벡터 저장 → DeLong(XGB-62 vs 34, XGB vs RF, LR-62 vs 34) + 멤버 단위 부트스트랩 1,000회로 PR-AUC·recall CI | 수분 |
 | ~~E3 검열 진단~~ 완료 — `docs/feature-attribution.md` §2 | X3 정량화 | d = expire − cutoff 열 생성; d 구간별 week_k = 0 비율; AUC(d 단독); 62 피처를 d에 잔차화한 뒤 XGB 재학습. d 단독 AUC > 0.6이면 청취 창 서사 철회 | 1h |
-| E4 A 대조군 | X5 | flag-not-delete 빌드를 retype 단계까지 끌어올려 Kaggle 전원(1.96M행, 7.68%) 복원 → XGB-62 같은 행집합에서 5-fold × 5 seed. 거기서 0.8919 이상이면 "동급 이상", 아니면 "동급" | 빌드 1h + fit 10분 |
+| ~~E4 A 대조군~~ 완료 — 전원 코호트(1.96M행) CV AUC 0.9085 vs A 0.8919, log-loss는 A 우위 (`docs/comparison-paper-A.md` §4.1) | X5 | flag-not-delete 빌드를 retype 단계까지 끌어올려 Kaggle 전원(1.96M행, 7.68%) 복원 → XGB-62 같은 행집합에서 5-fold × 5 seed. 거기서 0.8919 이상이면 "동급 이상", 아니면 "동급" | 빌드 1h + fit 10분 |
 | ~~E5 라벨 조회 ablation~~ 완료 — 2열 제거 −0.014 시간순, auto-renew=1 부분모집단 AUC 0.731 (`docs/feature-attribution.md`) | S6 | {last_is_auto_renew, last_is_cancel} 제거 arm; auto_renew = 1 부분모집단 arm | 1h |
 | ~~E6 4-way 피처 귀속~~ 완료 — `docs/feature-attribution.md` §1 | S12 | 34 / 34+12복원 / 34+16시퀀스 / 62, 동일 XGB·seed·fold | 1h |
 | E7 cutoff-정렬 창 피처 + 정면 대결 | X3·A 대비 우위 | `sequential` SQL 1파일: auto_renew_ratio·cancel_ratio·txn_count·total_hours·num_unq·log_days × {entire, 1m, day7, day7-28, week4-8, week8-5m}. 4 arm: 62 anchor / 34+cutoff창 / 62+cutoff창 / cutoff창 only | 1일 |
-| E8 out-of-time 반복 | S11 | 역방향 0228→0131; 0131 멤버 단위 80% 부트스트랩 ×20 → 0228 고정 테스트 CI; 0331은 PSI 드리프트 진단만 | 30분 |
-| E9 ablation 통제 | X4 | 고정 테스트만 본문; 각 단계 학습셋을 S3 크기로 층화 다운샘플(n 효과 제거); seed 10; RF 트리 고정 | LR 30분, RF 3h |
+| ~~E8 out-of-time 반복~~ 완료 — LR·XGB 대칭, RF만 역방향 −0.023 (`docs/protocol-diagnostics.md` §2b) | S11 | 역방향 0228→0131; 0131 멤버 단위 80% 부트스트랩 ×20 → 0228 고정 테스트 CI; 0331은 PSI 드리프트 진단만 | 30분 |
+| ~~E9 ablation 통제~~ 완료 — 크기 효과 0, 노이즈 정제 효과 0, S2→S3만 LR +0.002, RF 판별 불가 (`docs/ablation-cohort-stages.md`) | X4 | 고정 테스트만 본문; 각 단계 학습셋을 S3 크기로 층화 다운샘플(n 효과 제거); seed 10; RF 트리 고정 | LR 30분, RF 3h |
 | ~~E10 샘플링 재해석~~ 완료 — `docs/sampling-strategies.md` §2 (LR·XGB ΔP ±0.005 = 임계값 이동) | X7 | holdout 위 무샘플링 XGB·LR의 임계값 스윕 PR 곡선 + 각 샘플링 결과를 그 곡선 위 점으로. 곡선 위에 얹히면 임계값 효과 확정 | 1h |
 | ~~E11 B 비교~~ 완료 — 기저율 8% 정합 + grouped split (`docs/sampling-strategies.md` §1, `baseline-recall-at-precision.json`) | X7 | churn 8%로 서브샘플 정합 후 recall@P0.5; B 프로토콜에 GroupShuffleSplit 병기 | 30분 |
 | ~~E12 merged-CV 답안지 검정~~ 완료 — `docs/protocol-diagnostics.md` §1 | X6 | 양 코호트 공통 멤버만으로 `0228 피처 → label_0131` 분류 AUC; pooled CV 예측을 cutoff별 분해; `cutoff` 피처 추가 CV | 20분 |
@@ -128,6 +128,6 @@ XGB 스윕(lr×trees×depth, early stopping) + LightGBM 교차확인 · 중복 �
 
 ## 7. 리뷰어 간 이견·주의
 
-- 통계 리뷰어는 "정제 효과 미검출"을, 서사 리뷰어는 "정제 +0.002는 유지하되 약화"를 권함 — E1·E9 결과가 결정. 결과 전까지 어느 쪽도 본문에 쓰지 않는다.
+- 통계 리뷰어는 "정제 효과 미검출"을, 서사 리뷰어는 "정제 +0.002는 유지하되 약화"를 권함 — E9가 결정했다: 노이즈 정제는 '효과 미검출'이 아니라 '크기·seed 통제 후에도 효과 없음'(LR +0.0003), 유일한 실효는 S2→S3 정의 정렬 LR +0.002. 본문은 '정제 효과 없음 + 정의 정렬 +0.002'로 쓴다.
 - 누출 리뷰어의 X6(0228 행 존재 ⇒ label_0131 = 0)은 구조적으로 참이나, 모델이 준식별자로 행을 결합해야 실효 — GroupKFold ±0.0004는 "현 용량에선 작다"는 뜻. E12로 상한을 잰다.
 - 피처 리뷰어의 "XGB 500/6/0.05는 under-fit 쪽"은 학습곡선 없는 추정. P2 스윕으로 확인.

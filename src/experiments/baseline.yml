@@ -1,0 +1,45 @@
+# Every key experiment.py reads, with the baseline settings.
+#   python src/experiment.py experiments/baseline.yml
+name: baseline-temporal            # -> data/processed/experiments/<name>.json (default: file stem)
+features: extendedFeature          # engineeredFeature (34 cols) | extendedFeature (62 cols)
+columns:                           # optional column subset, applied after loading
+  # include: [log_acc, max_ratio]
+  # exclude: [last_is_auto_renew, last_is_cancel]
+
+split:
+  kind: temporal                   # temporal | holdout | kfold
+  train: ["0131"]                  # cutoffs stacked for training
+  test: "0228"
+  # holdout: cutoffs: ["0131", "0228"], test_size: 0.2, group_by_member: false
+  # kfold:   cutoffs: ["0131", "0228"], folds: 5,       group_by_member: false
+  # group_by_member=false is a stratified split; true keeps every member on one side
+
+sampling:                          # training rows only
+  kind: none                       # none | random_under | random_over | smote_nc
+  # ratio: 1.0                     # minority / majority after sampling
+  # k_neighbors: 5                 # smote_nc only
+
+seeds: [0, 1, 2, 3, 4]             # model seed and, for holdout/kfold, the split seed
+
+# name and kind are required; every other key is passed to the model as is.
+# A list value is a grid: one run per combination.
+models:
+  - name: lr
+    kind: logistic_regression      # one-hot categoricals, sentinel -> median, standardised
+    C: 1.0
+    max_iter: 1000
+  - name: rf
+    kind: random_forest            # sklearn RandomForestClassifier on the raw table
+    n_estimators: 100
+  - name: xgb
+    kind: xgboost                  # xgboost hist; device: cuda when available
+    n_estimators: 500
+    learning_rate: 0.05
+    max_depth: 6
+    device: cuda
+
+metrics:
+  recall_at_precision: 0.5         # recall read off the PR curve at this precision
+  threshold: 0.5                   # recall / precision at this decision threshold
+
+save_predictions: false            # seed-0 predictions to data/processed/experiments/predictions/

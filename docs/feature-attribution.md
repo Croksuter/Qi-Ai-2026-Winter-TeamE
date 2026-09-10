@@ -3,7 +3,7 @@
 > `src/train_feature_arms.py` → `data/processed/feature-arms.json`, `src/diag_censoring.py` →
 > `data/processed/diag-censoring.json`. 2026-08-31. 모델은 전 arm 동일 XGBoost(500/6/0.05, CUDA),
 > 시간순 holdout(0131 → 0228)과 A 프로토콜 CV(결합 stratified 5-fold × seed 5 = 25 fold). XGBoost의
-> GPU hist는 subsampling이 없어 seed 간 편차 0 — 시간순 값의 ±는 0이고, CV의 ±는 fold 배정 분산이다.
+> GPU hist는 subsampling이 없어 모델 seed 간 편차 0 — 시간순 값은 재학습해도 동일하고(± 없음), CV의 ± sd는 분할 재배정 seed 5개 × 5 fold = 25회 재학습 간 변동이다.
 > 리뷰(docs/review-round-1.md) S6·S12·X3에 대한 답.
 
 ## 1. 피처 셋 귀속 (S12)

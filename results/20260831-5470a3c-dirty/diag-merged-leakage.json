@@ -1,0 +1,68 @@
+{
+  "provenance": {
+    "git_commit": "6bf794fd2d9aebbac8b047d8f9da3bafc8dbeb4d",
+    "git_dirty": true,
+    "created_utc": "2026-08-30T15:14:57+00:00",
+    "python": "3.11.16",
+    "versions": {
+      "sklearn": "1.9.0",
+      "xgboost": "3.2.0",
+      "duckdb": "1.4.4",
+      "numpy": "2.4.6",
+      "pandas": "3.0.5"
+    },
+    "params": {
+      "n_estimators": 500,
+      "learning_rate": 0.05,
+      "max_depth": 6,
+      "tree_method": "hist",
+      "device": "cuda",
+      "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    "inputs": {
+      "data/processed/cutoff-0131.extendedFeature.parquet": "4ad4222189d2b84464a75ade89fdf467cfcaeb9554b2b10314a5eca85ba821e8",
+      "data/processed/cutoff-0228.extendedFeature.parquet": "ecc6b57ca70ed228cd287df68334bcbb66176500fb15601c1086f90baedbf31b"
+    }
+  },
+  "answer_sheet": {
+    "members_in_both": 602042,
+    "label_0131_churn_among_them": 0.0073533075765478155,
+    "roc_auc": 0.9912918753029664,
+    "pr_auc": 0.556816790779125,
+    "note": "0228 features predicting the same member's 0131 label, grouped 5-fold"
+  },
+  "pooled_vs_own": {
+    "0131": {
+      "pooled_cv_scored_on_this_cutoff": {
+        "mean": 0.8881795377727144,
+        "std": 6.201246385748897e-05
+      },
+      "own_cutoff_cv": {
+        "mean": 0.8879337560832136,
+        "std": 0.00014416190033439928
+      },
+      "gain_from_pooling": 0.0002457816895008458
+    },
+    "0228": {
+      "pooled_cv_scored_on_this_cutoff": {
+        "mean": 0.901067289975322,
+        "std": 6.434673764111202e-05
+      },
+      "own_cutoff_cv": {
+        "mean": 0.901413409185418,
+        "std": 0.00016940984880139357
+      },
+      "gain_from_pooling": -0.00034611921009597424
+    }
+  },
+  "merged_cv_with_cutoff_column": {
+    "mean": 0.8963280716948182,
+    "std": 5.792331952189111e-05
+  }
+}

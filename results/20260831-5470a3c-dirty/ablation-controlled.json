@@ -1,0 +1,516 @@
+{
+  "provenance": {
+    "git_commit": "5470a3cb58c1754c037c62d0d634c7a05807e5d9",
+    "git_dirty": true,
+    "created_utc": "2026-08-31T10:56:00+00:00",
+    "python": "3.11.16",
+    "versions": {
+      "sklearn": "1.9.0",
+      "xgboost": "3.2.0",
+      "duckdb": "1.4.4",
+      "numpy": "2.4.6",
+      "pandas": "3.0.5"
+    },
+    "params": {
+      "rf_trees": 100,
+      "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "s3_size": 685528
+    },
+    "inputs": {
+      "data/ablation/cutoff-0131.ml_features.parquet": "e264b639f7dd258f",
+      "data/ablation/cutoff-0228.ml_features.parquet": "e264b639f7dd258f"
+    }
+  },
+  "fixed_test": {
+    "rows": 673486,
+    "churn": 0.0720386169868416
+  },
+  "results": {
+    "S0_labelled/full_size/logistic_regression": {
+      "runs": [
+        {
+          "seed": 0,
+          "train_rows": 869764,
+          "train_churn": 0.06526712993409707,
+          "roc_auc": 0.8451878866014476,
+          "pr_auc": 0.48596159549080814
+        }
+      ],
+      "roc_auc": 0.8451878866014476,
+      "roc_auc_std": 0.0,
+      "pr_auc": 0.48596159549080814,
+      "pr_auc_std": 0.0,
+      "seconds": 27
+    },
+    "S0_labelled/full_size/random_forest": {
+      "runs": [
+        {
+          "seed": 0,
+          "train_rows": 869764,
+          "train_churn": 0.06526712993409707,
+          "roc_auc": 0.8399642819946542,
+          "pr_auc": 0.46592628296792477
+        },
+        {
+          "seed": 1,
+          "train_rows": 869764,
+          "train_churn": 0.06526712993409707,
+          "roc_auc": 0.8465610439282631,
+          "pr_auc": 0.47515583103133957
+        },
+        {
+          "seed": 2,
+          "train_rows": 869764,
+          "train_churn": 0.06526712993409707,
+          "roc_auc": 0.8447660051488897,
+          "pr_auc": 0.47558544829372956
+        },
+        {
+          "seed": 3,
+          "train_rows": 869764,
+          "train_churn": 0.06526712993409707,
+          "roc_auc": 0.8454383449462295,
+          "pr_auc": 0.47426318309977833
+        },
+        {
+          "seed": 4,
+          "train_rows": 869764,
+          "train_churn": 0.06526712993409707,
+          "roc_auc": 0.8449374366500165,
+          "pr_auc": 0.4719812826562606
+        }
+      ],
+      "roc_auc": 0.8443334225336105,
+      "roc_auc_std": 0.0025408906133889647,
+      "pr_auc": 0.4725824056098066,
+      "pr_auc_std": 0.003972754528079444,
+      "seconds": 413
+    },
+    "S0_labelled/downsampled_to_s3/logistic_regression": {
+      "runs": [
+        {
+          "seed": 0,
+          "train_rows": 685528,
+          "train_churn": 0.06526648072726424,
+          "roc_auc": 0.8449417665801386,
+          "pr_auc": 0.48607306970553943
+        }
+      ],
+      "roc_auc": 0.8449417665801386,
+      "roc_auc_std": 0.0,
+      "pr_auc": 0.48607306970553943,
+      "pr_auc_std": 0.0,
+      "seconds": 27
+    },
+    "S0_labelled/downsampled_to_s3/random_forest": {
+      "runs": [
+        {
+          "seed": 0,
+          "train_rows": 685528,
+          "train_churn": 0.06526648072726424,
+          "roc_auc": 0.8417804496906043,
+          "pr_auc": 0.47139124710611896
+        },
+        {
+          "seed": 1,
+          "train_rows": 685528,
+          "train_churn": 0.06526648072726424,
+          "roc_auc": 0.8481442260095491,
+          "pr_auc": 0.4732498191557007
+        },
+        {
+          "seed": 2,
+          "train_rows": 685528,
+          "train_churn": 0.06526648072726424,
+          "roc_auc": 0.8508263406818624,
+          "pr_auc": 0.4784299350970198
+        },
+        {
+          "seed": 3,
+          "train_rows": 685528,
+          "train_churn": 0.06526648072726424,
+          "roc_auc": 0.8481402301149991,
+          "pr_auc": 0.47379385892996945
+        },
+        {
+          "seed": 4,
+          "train_rows": 685528,
+          "train_churn": 0.06526648072726424,
+          "roc_auc": 0.8473617663738614,
+          "pr_auc": 0.4739120533767393
+        }
+      ],
+      "roc_auc": 0.8472506025741753,
+      "roc_auc_std": 0.003328319132099857,
+      "pr_auc": 0.47415538273310964,
+      "pr_auc_std": 0.0025943302461737317,
+      "seconds": 312
+    },
+    "S1_observed_clean/full_size/logistic_regression": {
+      "runs": [
+        {
+          "seed": 0,
+          "train_rows": 790308,
+          "train_churn": 0.05992473820333338,
+          "roc_auc": 0.8448837181004228,
+          "pr_auc": 0.4859726636585597
+        }
+      ],
+      "roc_auc": 0.8448837181004228,
+      "roc_auc_std": 0.0,
+      "pr_auc": 0.4859726636585597,
+      "pr_auc_std": 0.0,
+      "seconds": 28
+    },
+    "S1_observed_clean/full_size/random_forest": {
+      "runs": [
+        {
+          "seed": 0,
+          "train_rows": 790308,
+          "train_churn": 0.05992473820333338,
+          "roc_auc": 0.8500056596397058,
+          "pr_auc": 0.47670828791434333
+        },
+        {
+          "seed": 1,
+          "train_rows": 790308,
+          "train_churn": 0.05992473820333338,
+          "roc_auc": 0.848957249611485,
+          "pr_auc": 0.47462004329171553
+        },
+        {
+          "seed": 2,
+          "train_rows": 790308,
+          "train_churn": 0.05992473820333338,
+          "roc_auc": 0.8461868704792217,
+          "pr_auc": 0.47706413830478267
+        },
+        {
+          "seed": 3,
+          "train_rows": 790308,
+          "train_churn": 0.05992473820333338,
+          "roc_auc": 0.8473226042690036,
+          "pr_auc": 0.47321413985382715
+        },
+        {
+          "seed": 4,
+          "train_rows": 790308,
+          "train_churn": 0.05992473820333338,
+          "roc_auc": 0.8500858434795526,
+          "pr_auc": 0.47833765042942117
+        }
+      ],
+      "roc_auc": 0.8485116454957937,
+      "roc_auc_std": 0.0017122454919552832,
+      "pr_auc": 0.47598885195881796,
+      "pr_auc_std": 0.0020471533594326814,
+      "seconds": 353
+    },
+    "S1_observed_clean/downsampled_to_s3/logistic_regression": {
+      "runs": [
+        {
+          "seed": 0,
+          "train_rows": 685528,
+          "train_churn": 0.05992461285315844,
+          "roc_auc": 0.8450763647272375,
+          "pr_auc": 0.4864619288832859
+        }
+      ],
+      "roc_auc": 0.8450763647272375,
+      "roc_auc_std": 0.0,
+      "pr_auc": 0.4864619288832859,
+      "pr_auc_std": 0.0,
+      "seconds": 28
+    },
+    "S1_observed_clean/downsampled_to_s3/random_forest": {
+      "runs": [
+        {
+          "seed": 0,
+          "train_rows": 685528,
+          "train_churn": 0.05992461285315844,
+          "roc_auc": 0.8476448718189049,
+          "pr_auc": 0.4748968145563763
+        },
+        {
+          "seed": 1,
+          "train_rows": 685528,
+          "train_churn": 0.05992461285315844,
+          "roc_auc": 0.8431358013730421,
+          "pr_auc": 0.4713598102138642
+        },
+        {
+          "seed": 2,
+          "train_rows": 685528,
+          "train_churn": 0.05992461285315844,
+          "roc_auc": 0.8481587472813635,
+          "pr_auc": 0.4727284319596957
+        },
+        {
+          "seed": 3,
+          "train_rows": 685528,
+          "train_churn": 0.05992461285315844,
+          "roc_auc": 0.8494460438455794,
+          "pr_auc": 0.4762567565543344
+        },
+        {
+          "seed": 4,
+          "train_rows": 685528,
+          "train_churn": 0.05992461285315844,
+          "roc_auc": 0.8516080836507196,
+          "pr_auc": 0.4775202243143353
+        }
+      ],
+      "roc_auc": 0.8479987095939219,
+      "roc_auc_std": 0.0031193367530228363,
+      "pr_auc": 0.47455240751972116,
+      "pr_auc_std": 0.0025174849933025205,
+      "seconds": 310
+    },
+    "S2_derived_clean/full_size/logistic_regression": {
+      "runs": [
+        {
+          "seed": 0,
+          "train_rows": 771146,
+          "train_churn": 0.05699958243964178,
+          "roc_auc": 0.8456574006163045,
+          "pr_auc": 0.4906379909592386
+        }
+      ],
+      "roc_auc": 0.8456574006163045,
+      "roc_auc_std": 0.0,
+      "pr_auc": 0.4906379909592386,
+      "pr_auc_std": 0.0,
+      "seconds": 28
+    },
+    "S2_derived_clean/full_size/random_forest": {
+      "runs": [
+        {
+          "seed": 0,
+          "train_rows": 771146,
+          "train_churn": 0.05699958243964178,
+          "roc_auc": 0.8488524907826999,
+          "pr_auc": 0.4725129175844687
+        },
+        {
+          "seed": 1,
+          "train_rows": 771146,
+          "train_churn": 0.05699958243964178,
+          "roc_auc": 0.8465570921936212,
+          "pr_auc": 0.47291580331956934
+        },
+        {
+          "seed": 2,
+          "train_rows": 771146,
+          "train_churn": 0.05699958243964178,
+          "roc_auc": 0.8473190873725918,
+          "pr_auc": 0.47468631845485026
+        },
+        {
+          "seed": 3,
+          "train_rows": 771146,
+          "train_churn": 0.05699958243964178,
+          "roc_auc": 0.8490241582375708,
+          "pr_auc": 0.4763350379717246
+        },
+        {
+          "seed": 4,
+          "train_rows": 771146,
+          "train_churn": 0.05699958243964178,
+          "roc_auc": 0.8485475431346754,
+          "pr_auc": 0.4752437087474795
+        }
+      ],
+      "roc_auc": 0.8480600743442317,
+      "roc_auc_std": 0.0010727330078124135,
+      "pr_auc": 0.47433875721561847,
+      "pr_auc_std": 0.001603384007045123,
+      "seconds": 301
+    },
+    "S2_derived_clean/downsampled_to_s3/logistic_regression": {
+      "runs": [
+        {
+          "seed": 0,
+          "train_rows": 685528,
+          "train_churn": 0.056999859961956334,
+          "roc_auc": 0.8451725198768119,
+          "pr_auc": 0.4901593507172023
+        }
+      ],
+      "roc_auc": 0.8451725198768119,
+      "roc_auc_std": 0.0,
+      "pr_auc": 0.4901593507172023,
+      "pr_auc_std": 0.0,
+      "seconds": 24
+    },
+    "S2_derived_clean/downsampled_to_s3/random_forest": {
+      "runs": [
+        {
+          "seed": 0,
+          "train_rows": 685528,
+          "train_churn": 0.056999859961956334,
+          "roc_auc": 0.8477001540381994,
+          "pr_auc": 0.47381871691521604
+        },
+        {
+          "seed": 1,
+          "train_rows": 685528,
+          "train_churn": 0.056999859961956334,
+          "roc_auc": 0.8506614449625849,
+          "pr_auc": 0.4783516275325663
+        },
+        {
+          "seed": 2,
+          "train_rows": 685528,
+          "train_churn": 0.056999859961956334,
+          "roc_auc": 0.847954053805196,
+          "pr_auc": 0.47387148639610155
+        },
+        {
+          "seed": 3,
+          "train_rows": 685528,
+          "train_churn": 0.056999859961956334,
+          "roc_auc": 0.8511480001343265,
+          "pr_auc": 0.47711057834135473
+        },
+        {
+          "seed": 4,
+          "train_rows": 685528,
+          "train_churn": 0.056999859961956334,
+          "roc_auc": 0.8509512056257045,
+          "pr_auc": 0.47474356702168596
+        }
+      ],
+      "roc_auc": 0.8496829717132023,
+      "roc_auc_std": 0.001705348827674875,
+      "pr_auc": 0.4755791952413849,
+      "pr_auc_std": 0.002046053699612085,
+      "seconds": 272
+    },
+    "S3_anchor_in_target_month/full_size/logistic_regression": {
+      "runs": [
+        {
+          "seed": 0,
+          "train_rows": 685528,
+          "train_churn": 0.05546090021122405,
+          "roc_auc": 0.8471637897714447,
+          "pr_auc": 0.49163528015310354
+        }
+      ],
+      "roc_auc": 0.8471637897714447,
+      "roc_auc_std": 0.0,
+      "pr_auc": 0.49163528015310354,
+      "pr_auc_std": 0.0,
+      "seconds": 21
+    },
+    "S3_anchor_in_target_month/full_size/random_forest": {
+      "runs": [
+        {
+          "seed": 0,
+          "train_rows": 685528,
+          "train_churn": 0.05546090021122405,
+          "roc_auc": 0.8465197853325861,
+          "pr_auc": 0.47217269888831376
+        },
+        {
+          "seed": 1,
+          "train_rows": 685528,
+          "train_churn": 0.05546090021122405,
+          "roc_auc": 0.8388132659249306,
+          "pr_auc": 0.4562896561219401
+        },
+        {
+          "seed": 2,
+          "train_rows": 685528,
+          "train_churn": 0.05546090021122405,
+          "roc_auc": 0.8501410745802083,
+          "pr_auc": 0.4743618803857672
+        },
+        {
+          "seed": 3,
+          "train_rows": 685528,
+          "train_churn": 0.05546090021122405,
+          "roc_auc": 0.8474256717139396,
+          "pr_auc": 0.47001747568508784
+        },
+        {
+          "seed": 4,
+          "train_rows": 685528,
+          "train_churn": 0.05546090021122405,
+          "roc_auc": 0.8423279243627131,
+          "pr_auc": 0.4588667073032655
+        }
+      ],
+      "roc_auc": 0.8450455443828755,
+      "roc_auc_std": 0.004472962492385893,
+      "pr_auc": 0.4663416836768749,
+      "pr_auc_std": 0.008196863276342167,
+      "seconds": 257
+    },
+    "S3_anchor_in_target_month/downsampled_to_s3/logistic_regression": {
+      "runs": [
+        {
+          "seed": 0,
+          "train_rows": 685528,
+          "train_churn": 0.05546090021122405,
+          "roc_auc": 0.8471637897714447,
+          "pr_auc": 0.49163528015310354
+        }
+      ],
+      "roc_auc": 0.8471637897714447,
+      "roc_auc_std": 0.0,
+      "pr_auc": 0.49163528015310354,
+      "pr_auc_std": 0.0,
+      "seconds": 20
+    },
+    "S3_anchor_in_target_month/downsampled_to_s3/random_forest": {
+      "runs": [
+        {
+          "seed": 0,
+          "train_rows": 685528,
+          "train_churn": 0.05546090021122405,
+          "roc_auc": 0.8465197577779906,
+          "pr_auc": 0.4721726930007646
+        },
+        {
+          "seed": 1,
+          "train_rows": 685528,
+          "train_churn": 0.05546090021122405,
+          "roc_auc": 0.8388132420145994,
+          "pr_auc": 0.45628964993654647
+        },
+        {
+          "seed": 2,
+          "train_rows": 685528,
+          "train_churn": 0.05546090021122405,
+          "roc_auc": 0.8501410734424062,
+          "pr_auc": 0.47436187958106035
+        },
+        {
+          "seed": 3,
+          "train_rows": 685528,
+          "train_churn": 0.05546090021122405,
+          "roc_auc": 0.8474256657610916,
+          "pr_auc": 0.4700174671202607
+        },
+        {
+          "seed": 4,
+          "train_rows": 685528,
+          "train_churn": 0.05546090021122405,
+          "roc_auc": 0.8423279714413308,
+          "pr_auc": 0.4588667251338553
+        }
+      ],
+      "roc_auc": 0.8450455420874837,
+      "roc_auc_std": 0.004472960283976079,
+      "pr_auc": 0.46634168295449746,
+      "pr_auc_std": 0.008196858903507355,
+      "seconds": 277
+    }
+  }
+}

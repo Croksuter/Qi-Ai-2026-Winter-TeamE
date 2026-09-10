@@ -1,6 +1,6 @@
 # The one environment for this repository.
 #
-#     conda env create -f environment.yml
+#     bash src/conda.sh        # create, or update in place
 #     conda activate kkbox
 #
 # Python 3.11 because RAPIDS cuML (GPU random forest / logistic regression)
@@ -11,8 +11,6 @@
 # supported range (>= 7.0) and its 8 GB is ample (peaks ~1 GB here) - the
 # binding limit on that box is host RAM: cuML's random forest keeps the
 # forest on the host, ~5 GB at 100 trees on 685k rows, ~9 GB at 300. The
-# pip section installs this package editable so `import kkbox` and
-# `import steps` (via pytest's pythonpath) resolve to src/.
 name: kkbox
 channels:
   - rapidsai
@@ -35,6 +33,7 @@ dependencies:
   # step runs in; the pipeline is verified on 1.4
   - python-duckdb=1.4.*
   - pandas>=2.3
+  - pyyaml>=6
   - pyarrow>=19
   - scikit-learn>=1.6
   - imbalanced-learn>=0.13
@@ -45,5 +44,3 @@ dependencies:
   - openpyxl>=3.1
   - pytest>=8
   - ruff>=0.8
-  - pip:
-      - -e .
